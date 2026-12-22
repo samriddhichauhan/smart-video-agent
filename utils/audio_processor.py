@@ -69,6 +69,20 @@ def check_video_limits(info: dict) -> None:
 
 def download_audio_from_youtube(url: str) -> str:
     """Validate ``url``, check limits, download the audio and return the MP3 path."""
+    return download_audio_with_info(url)[0]
+
+
+def _video_metadata(info: dict) -> dict:
+    return {
+        "video_id": info.get("id"),
+        "title": info.get("title"),
+        "duration_seconds": info.get("duration"),
+        "channel": info.get("channel") or info.get("uploader"),
+    }
+
+
+def download_audio_with_info(url: str) -> tuple[str, dict]:
+    """Like ``download_audio_from_youtube`` but also returns video metadata."""
     settings = get_settings()
     url = normalize_youtube_url(url)
 
@@ -107,7 +121,7 @@ def download_audio_from_youtube(url: str) -> str:
     audio_path = os.path.splitext(prepared)[0] + ".mp3"
     if not os.path.exists(audio_path):
         raise AudioProcessingError("Audio download finished but the MP3 file was not found.")
-    return audio_path
+    return audio_path, _video_metadata(info)
 
 
 def convert_to_wav(input_path: str) -> str:
@@ -169,6 +183,13 @@ def process_audio_from_youtube(url: str) -> list[str]:
     audio_path = download_audio_from_youtube(url)
     wav_path = convert_to_wav(audio_path)
     return _wav_to_chunks(wav_path)
+
+
+def process_audio_from_youtube_with_info(url: str) -> tuple[list[str], dict]:
+    """Same as ``process_audio_from_youtube`` but also returns video metadata."""
+    audio_path, metadata = download_audio_with_info(url)
+    wav_path = convert_to_wav(audio_path)
+    return _wav_to_chunks(wav_path), metadata
 
 
 def process_local_audio(path: str) -> list[str]:

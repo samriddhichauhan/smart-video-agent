@@ -78,3 +78,22 @@ def test_format_timestamp(seconds, expected):
 
 def test_transcribe_with_timestamps_uses_shared_model(model):
     assert tt.transcribe_with_timestamps("a.wav") == "[00:00] hi\n[01:15] there\n"
+
+
+def test_detailed_segments_are_offset_per_chunk(model, set_env):
+    set_env(CHUNK_LENGTH_MINUTES="10")
+    result = tr.transcribe_chunks_detailed(["a.wav", "b.wav"])
+    # FakeModel returns segments at 0.0 and 75.9s for each chunk; chunk 2 starts at 600s.
+    assert [s.start for s in result.segments] == [0.0, 75.9, 600.0, 675.9]
+    assert all(s.end >= s.start for s in result.segments)
+    assert result.text == "text of a.wav\ntext of b.wav"
+
+
+def test_detailed_skips_failed_chunk_but_keeps_offsets(model):
+    model.fail_on = {"a.wav"}
+    result = tr.transcribe_chunks_detailed(["a.wav", "b.wav"], chunk_length_seconds=100)
+    assert [s.start for s in result.segments] == [100.0, 175.9]
+
+
+def test_translation_language_is_english(model):
+    assert tr.transcribe_chunks_detailed(["a.wav"], translate=True).language == "en"
