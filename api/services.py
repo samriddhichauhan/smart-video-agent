@@ -7,10 +7,12 @@ through dependency injection, which lets tests swap in fakes.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from core.config import get_settings
 from core.exceptions import ConfigurationError
+from core.transcriber import Segment
 
 StageReporter = Callable[[str], None]
 
@@ -19,8 +21,19 @@ def _noop(_: str) -> None:
     pass
 
 
+@dataclass
+class VideoTranscription:
+    text: str
+    segments: list[Segment] = field(default_factory=list)
+    language: str | None = None
+    metadata: dict = field(default_factory=dict)  # title, duration_seconds, channel
+
+
 class AIServices(Protocol):
-    def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> str: ...
+    whisper_model: str
+    llm_model: str
+
+    def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> VideoTranscription: ...
     def summarize(self, text: str) -> str: ...
     def generate_quiz(self, text: str) -> str: ...
     def readiness_checks(self) -> dict[str, bool]: ...
@@ -29,15 +42,24 @@ class AIServices(Protocol):
 class DefaultAIServices:
     """Production implementation backed by the project's core modules."""
 
-    def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> str:
+    @property
+    def whisper_model(self) -> str:
+        return get_settings().whisper_model
+
+    @property
+    def llm_model(self) -> str:
+        return get_settings().mistral_model
+
+    def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> VideoTranscription:
         # Imported lazily so the API starts fast; Whisper/torch load on first use.
-        from core.transcriber import transcribe_chunks
-        from utils.audio_processor import process_audio_from_youtube
+        from core.transcriber import transcribe_chunks_detailed
+        from utils.audio_processor import process_audio_from_youtube_with_info
 
         report("downloading")
-        chunks = process_audio_from_youtube(url)
+        chunks, metadata = process_audio_from_youtube_with_info(url)
         report("translating" if translate else "transcribing")
-        return transcribe_chunks(chunks, translate=translate)
+        result = transcribe_chunks_detailed(chunks, translate=translate)
+        return VideoTranscription(result.text, result.segments, result.language, metadata)
 
     def summarize(self, text: str) -> str:
         from core.summarizer import summarize_transcript

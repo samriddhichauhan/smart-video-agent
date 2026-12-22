@@ -1,84 +1,65 @@
 """Background job execution, kept separate from request handlers.
 
-Request handlers only validate input and enqueue work. Heavy processing
-(download, FFmpeg, Whisper, Mistral) runs in thread pools:
+Request handlers validate input and enqueue work. Heavy processing (download,
+FFmpeg, Whisper, Mistral) runs in thread pools:
 
-* ``media`` pool: downloads + Whisper. Defaults to 1 worker, because Whisper is
-  CPU/RAM-heavy and the model is shared.
+* ``media`` pool: downloads + Whisper (default 1 worker: Whisper is CPU/RAM
+  heavy and the model is shared).
 * ``llm`` pool: Mistral calls, which mostly wait on the network.
 
-Jobs are stored in memory. That fits a single-process deployment; switching to
-Redis/Celery later only needs a new ``JobManager`` with the same interface.
+Job state lives in the ``processing_jobs`` table, so it survives restarts and
+is scoped to the user who submitted it. Jobs that were queued or running when
+the process stopped are marked failed at startup (``recover_interrupted``).
 """
 
 from __future__ import annotations
 
-import copy
 import threading
 import uuid
-from collections import OrderedDict
+from collections.abc import Iterator
 from concurrent.futures import Executor, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from enum import Enum
 from typing import Any, Callable
 
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
 from api.errors import QueueFullError, describe_error
+from api.repository import count_active_jobs
 from core.exceptions import VideoAssistantError
 from core.logging_config import get_logger
+from db.models import JobStatus, JobType, ProcessingJob
+from db.session import session_scope
 
 logger = get_logger(__name__)
 
-
-class JobType(str, Enum):
-    video = "video"
-    transcription = "transcription"
-    translation = "translation"
-    summary = "summary"
-    quiz = "quiz"
-
-
-class JobStatus(str, Enum):
-    queued = "queued"
-    running = "running"
-    succeeded = "succeeded"
-    failed = "failed"
+__all__ = ["JobManager", "JobContext", "JobStatus", "JobType", "WorkFn"]
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-@dataclass
-class Job:
-    id: str
-    type: JobType
-    status: JobStatus = JobStatus.queued
-    stage: str = "queued"
-    input: dict[str, Any] = field(default_factory=dict)
-    result: dict[str, Any] = field(default_factory=dict)
-    error: dict[str, str] | None = None
-    created_at: datetime = field(default_factory=_now)
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-
-    @property
-    def is_active(self) -> bool:
-        return self.status in (JobStatus.queued, JobStatus.running)
-
-
 class JobContext:
-    """Handed to work functions so they can report progress and partial results."""
+    """Handed to work functions: progress reporting, DB access and result linking."""
 
-    def __init__(self, manager: "JobManager", job_id: str):
+    def __init__(self, manager: "JobManager", job_id: uuid.UUID, user_id: uuid.UUID):
         self._manager = manager
         self.job_id = job_id
+        self.user_id = user_id
 
     def set_stage(self, stage: str) -> None:
-        self._manager._update(self.job_id, stage=stage)
+        self._manager._update(self.job_id, stage=stage[:32])
 
-    def set_result(self, **values: Any) -> None:
-        self._manager._update_result(self.job_id, values)
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        with session_scope(self._manager.session_factory) as db:
+            yield db
+
+    def link(self, db: Session, **result_ids: Any) -> None:
+        """Attach produced resources (video_id, transcript_id, summary_id, quiz_id) to the job."""
+        db.execute(update(ProcessingJob).where(ProcessingJob.id == self.job_id).values(**result_ids))
 
 
 WorkFn = Callable[[JobContext], None]
@@ -87,105 +68,117 @@ WorkFn = Callable[[JobContext], None]
 class JobManager:
     def __init__(
         self,
+        session_factory: sessionmaker[Session],
         media_executor: Executor,
         llm_executor: Executor,
         max_pending_jobs: int = 20,
-        max_stored_jobs: int = 200,
+        max_active_jobs_per_user: int = 3,
     ):
+        self.session_factory = session_factory
         self._executors = {"media": media_executor, "llm": llm_executor}
         self._max_pending = max_pending_jobs
-        self._max_stored = max_stored_jobs
-        self._jobs: "OrderedDict[str, Job]" = OrderedDict()
-        self._lock = threading.Lock()
+        self._max_per_user = max_active_jobs_per_user
+        self._submit_lock = threading.Lock()
 
     @classmethod
-    def from_settings(cls, settings) -> "JobManager":
+    def from_settings(cls, settings, session_factory: sessionmaker[Session]) -> "JobManager":
         return cls(
+            session_factory,
             media_executor=ThreadPoolExecutor(settings.media_workers, thread_name_prefix="media"),
             llm_executor=ThreadPoolExecutor(settings.llm_workers, thread_name_prefix="llm"),
             max_pending_jobs=settings.max_pending_jobs,
-            max_stored_jobs=settings.max_stored_jobs,
+            max_active_jobs_per_user=settings.max_active_jobs_per_user,
         )
 
     # ---------- public API ----------
 
-    def submit(self, job_type: JobType, work: WorkFn, *, pool: str, job_input: dict | None = None) -> Job:
-        with self._lock:
-            active = sum(1 for j in self._jobs.values() if j.is_active)
-            if active >= self._max_pending:
+    def submit(
+        self,
+        user_id: uuid.UUID,
+        job_type: JobType,
+        work: WorkFn,
+        *,
+        pool: str,
+        job_input: dict | None = None,
+    ) -> ProcessingJob:
+        # The lock makes "count active jobs, then insert" atomic within this process.
+        with self._submit_lock, session_scope(self.session_factory) as db:
+            if count_active_jobs(db) >= self._max_pending:
+                raise QueueFullError("The server is busy. Try again later.")
+            active_for_user = count_active_jobs(db, user_id)
+            if active_for_user >= self._max_per_user:
                 raise QueueFullError(
-                    f"Too many jobs in progress ({active}). Try again later."
+                    f"You already have {active_for_user} jobs in progress "
+                    f"(limit {self._max_per_user}). Wait for one to finish."
                 )
-            job = Job(id=uuid.uuid4().hex, type=job_type, input=job_input or {})
-            self._jobs[job.id] = job
-            self._evict_locked()
-            snapshot = copy.deepcopy(job)
+            job = ProcessingJob(user_id=user_id, type=job_type, input=job_input or {})
+            db.add(job)
+            db.flush()
+            db.refresh(job)
+            db.expunge(job)
 
         logger.info("Job %s (%s) queued on %s pool", job.id, job_type.value, pool)
-        self._executors[pool].submit(self._run, job.id, work)
-        return snapshot
-
-    def get(self, job_id: str) -> Job | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            return copy.deepcopy(job) if job else None
-
-    def list(self, limit: int = 50) -> list[Job]:
-        with self._lock:
-            jobs = list(self._jobs.values())[-limit:]
-            return [copy.deepcopy(j) for j in reversed(jobs)]
+        self._executors[pool].submit(self._run, job.id, user_id, work)
+        return job
 
     def stats(self) -> dict[str, int]:
-        with self._lock:
-            counts = {s.value: 0 for s in JobStatus}
-            for j in self._jobs.values():
-                counts[j.status.value] += 1
-            return counts
+        with session_scope(self.session_factory) as db:
+            rows = db.execute(select(ProcessingJob.status, func.count()).group_by(ProcessingJob.status)).all()
+        counts = {s.value: 0 for s in JobStatus}
+        for status, n in rows:
+            counts[JobStatus(status).value] = n
+        return counts
 
-    def shutdown(self) -> None:
+    def recover_interrupted(self) -> int:
+        """Mark jobs left queued/running by a previous process as failed."""
+        with session_scope(self.session_factory) as db:
+            result = db.execute(
+                update(ProcessingJob)
+                .where(ProcessingJob.status.in_([JobStatus.queued, JobStatus.running]))
+                .values(
+                    status=JobStatus.failed,
+                    stage=JobStatus.failed.value,
+                    error_code="interrupted",
+                    error_message="The server restarted before this job finished. Please resubmit.",
+                    finished_at=_now(),
+                )
+            )
+        if result.rowcount:
+            logger.warning("Marked %d interrupted job(s) as failed", result.rowcount)
+        return result.rowcount
+
+    def shutdown(self, wait: bool = False) -> None:
+        """Stop accepting work. Queued jobs are cancelled; with ``wait`` running ones finish first."""
         for executor in self._executors.values():
-            executor.shutdown(wait=False, cancel_futures=True)
+            executor.shutdown(wait=wait, cancel_futures=True)
 
     # ---------- internals ----------
 
-    def _run(self, job_id: str, work: WorkFn) -> None:
+    def _run(self, job_id: uuid.UUID, user_id: uuid.UUID, work: WorkFn) -> None:
         self._update(job_id, status=JobStatus.running, stage="running", started_at=_now())
         try:
-            work(JobContext(self, job_id))
+            work(JobContext(self, job_id, user_id))
         except VideoAssistantError as exc:
             logger.warning("Job %s failed: %s", job_id, exc.user_message)
-            self._finish(job_id, JobStatus.failed, {"code": describe_error(exc)[0], "message": exc.user_message})
+            self._finish(job_id, JobStatus.failed, describe_error(exc)[0], exc.user_message)
         except Exception:
             logger.exception("Job %s crashed", job_id)
-            self._finish(job_id, JobStatus.failed, {
-                "code": "internal_error",
-                "message": "An unexpected error occurred while processing the job.",
-            })
+            self._finish(job_id, JobStatus.failed, "internal_error",
+                         "An unexpected error occurred while processing the job.")
         else:
             logger.info("Job %s succeeded", job_id)
-            self._finish(job_id, JobStatus.succeeded, None)
+            self._finish(job_id, JobStatus.succeeded, None, None)
 
-    def _finish(self, job_id: str, status: JobStatus, error: dict | None) -> None:
-        self._update(job_id, status=status, stage=status.value, error=error, finished_at=_now())
+    def _finish(self, job_id, status: JobStatus, code: str | None, message: str | None) -> None:
+        self._update(
+            job_id, status=status, stage=status.value,
+            error_code=code, error_message=message[:1000] if message else None,
+            finished_at=_now(),
+        )
 
-    def _update(self, job_id: str, **fields: Any) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job:
-                for key, value in fields.items():
-                    setattr(job, key, value)
-
-    def _update_result(self, job_id: str, values: dict) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job:
-                job.result.update(values)
-
-    def _evict_locked(self) -> None:
-        """Drop the oldest finished jobs once the store is over capacity."""
-        if len(self._jobs) <= self._max_stored:
-            return
-        for job_id in [jid for jid, j in self._jobs.items() if not j.is_active]:
-            if len(self._jobs) <= self._max_stored:
-                break
-            del self._jobs[job_id]
+    def _update(self, job_id: uuid.UUID, **values: Any) -> None:
+        try:
+            with session_scope(self.session_factory) as db:
+                db.execute(update(ProcessingJob).where(ProcessingJob.id == job_id).values(**values))
+        except Exception:
+            logger.exception("Could not update job %s", job_id)
