@@ -19,6 +19,7 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 | Map-reduce summarization (Mistral) | `core/summarizer.py` |
 | MCQ quiz generation (Mistral) | `core/mcq_generator.py` |
 | Web UI with search, tabs and downloads | `app.py` |
+| REST API with background jobs + OpenAPI docs | `api/` |
 
 ---
 
@@ -43,7 +44,16 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
           ▼              ▼
  core/summarizer.py   core/mcq_generator.py    ── Mistral via core/llm.py
           ▼              ▼
-             app.py (Streamlit)  ·  main.py / translator.py (CLI)
+   app.py (Streamlit) · main.py / translator.py (CLI) · api/ (FastAPI)
+
+ FastAPI backend (api/):
+   routers/        thin handlers: validate → enqueue job → 202 Accepted
+   schemas.py      Pydantic request/response models
+   services.py     AIServices: adapters over core/ + utils/ (injected via Depends)
+   jobs.py         JobManager: in-memory job store + thread pools
+                     media pool (download + Whisper, 1 worker) · llm pool (Mistral)
+   workflows.py    background work functions run by the pools
+   errors.py       exception → {code, HTTP status} mapping, uniform error body
 
  Cross-cutting:
    core/config.py          settings from environment / .env
@@ -93,6 +103,10 @@ Edit `.env` and set at least `MISTRAL_API_KEY`, plus `FFMPEG_PATH` if FFmpeg isn
 | `MAX_LLM_INPUT_CHARS` | `120000` | Max transcript size for summarization |
 | `MAX_MCQ_INPUT_CHARS` | `30000` | Transcript is truncated to this for quizzes |
 | `SUBPROCESS_TIMEOUT_SECONDS` | `900` | FFmpeg timeout |
+| `MEDIA_WORKERS` | `1` | Parallel download+Whisper jobs (API) |
+| `LLM_WORKERS` | `2` | Parallel Mistral jobs (API) |
+| `MAX_PENDING_JOBS` | `20` | Active jobs before API returns 429 |
+| `MAX_STORED_JOBS` | `200` | Finished jobs kept in memory |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 ---
@@ -103,6 +117,37 @@ Edit `.env` and set at least `MISTRAL_API_KEY`, plus `FFMPEG_PATH` if FFmpeg isn
 ```bash
 streamlit run app.py
 ```
+
+### REST API
+```bash
+uvicorn api.main:app --reload
+```
+Interactive docs: http://127.0.0.1:8000/docs (Swagger) · http://127.0.0.1:8000/redoc
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness probe |
+| GET | `/ready` | Readiness (FFmpeg + Mistral key); 503 if not ready |
+| POST | `/api/v1/videos` | Full pipeline: transcript (+ translate) + summary + quiz |
+| POST | `/api/v1/transcriptions` | Transcribe a video |
+| POST | `/api/v1/translations` | Translate speech to English |
+| POST | `/api/v1/summaries` | Summarize `transcript` text or a `source_job_id` |
+| POST | `/api/v1/quizzes` | Quiz from `transcript` text or a `source_job_id` |
+| GET | `/api/v1/jobs` | List recent jobs |
+| GET | `/api/v1/jobs/{id}` | Job status and stage |
+| GET | `/api/v1/jobs/{id}/result` | Job result (409 until it succeeds) |
+
+All processing endpoints return `202 Accepted` with a `job_id`. Poll the status URL, then fetch the result:
+```bash
+curl -X POST localhost:8000/api/v1/videos -H "content-type: application/json" \
+     -d '{"url": "https://youtu.be/jNQXAC9IVRw", "summarize": true, "quiz": true}'
+curl localhost:8000/api/v1/jobs/<job_id>
+curl localhost:8000/api/v1/jobs/<job_id>/result
+```
+Errors always look like `{"error": {"code": "invalid_url", "message": "..."}}`.
+
+> Jobs live in memory: they are lost on restart, and you should run a single API
+> process (`uvicorn` without `--workers N`).
 
 ### Command line
 ```bash
@@ -131,5 +176,7 @@ no network, no FFmpeg and no API key. They never call paid APIs.
 
 ## Roadmap
 - Chat with the video (RAG). `core/chat_with_video.py` is a placeholder.
+- Persistent job store / external queue (Redis, Celery) for multi-process API deployments
+- API authentication and rate limiting
 - Timestamped transcript and translation in the web UI
 - PDF export
