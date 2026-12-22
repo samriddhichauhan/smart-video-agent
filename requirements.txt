@@ -29,6 +29,7 @@ deep-translator
 langchain
 langchain-core
 langchain-community
+langchain-text-splitters
 
 # ---------- Mistral API ----------
 langchain-mistralai

@@ -1,28 +1,42 @@
 import streamlit as st
 
-from utils.audio_processor import process_audio_from_youtube
-from core.transcriber import transcribe_chunks
+from core.config import get_settings
+from core.exceptions import ConfigurationError, VideoAssistantError
+from core.logging_config import get_logger, setup_logging
+from core.pipeline import transcribe_youtube
+from utils.validators import normalize_youtube_url
+
+setup_logging()
+logger = get_logger("app")
 
 # Summary Imports
 try:
-    from core.summarizer import (
-        split_transcript,
-        summarize_chunks,
-        combine_summaries
-    )
+    from core.summarizer import summarize_transcript
     SUMMARY_AVAILABLE = True
-except Exception as e:
-    print(e)
+except Exception:
+    logger.exception("Summary feature unavailable")
     SUMMARY_AVAILABLE = False
 
 # MCQ Imports
 try:
     from core.mcq_generator import generate_mcqs
     MCQ_AVAILABLE = True
-except Exception as e:
-    print(e)
+except Exception:
+    logger.exception("MCQ feature unavailable")
     MCQ_AVAILABLE = False
 
+
+def show_error(prefix: str, exc: Exception) -> None:
+    """Show a friendly message; log the full traceback for unexpected errors."""
+    if isinstance(exc, VideoAssistantError):
+        logger.warning("%s: %s", prefix, exc.user_message)
+        st.error(f"{prefix}: {exc.user_message}")
+    else:
+        logger.exception("%s (unexpected error)", prefix)
+        st.error(f"{prefix}: an unexpected error occurred. Check the logs for details.")
+
+
+settings = get_settings()
 
 st.set_page_config(
     page_title="AI Video Assistant",
@@ -35,12 +49,21 @@ with st.sidebar:
 
     st.title("🎥 AI Video Assistant")
 
-    st.success("🟢 System Ready")
+    try:
+        settings.require_ffmpeg()
+        st.success("🟢 System Ready")
+    except ConfigurationError as exc:
+        st.error(f"🔴 {exc.user_message}")
+
+    if not settings.mistral_api_key:
+        st.warning("MISTRAL_API_KEY not set: summary and quiz are disabled.")
 
     st.markdown("### AI Models")
 
-    st.info("🎤 Whisper Small")
-    st.info("🧠 Mistral Small")
+    st.info(f"🎤 Whisper {settings.whisper_model}")
+    st.info(f"🧠 {settings.mistral_model}")
+
+    st.caption(f"Max video length: {settings.max_video_duration_minutes} min")
 
     st.markdown("---")
 
@@ -72,69 +95,38 @@ youtube_url = st.text_input(
 
 if st.button("Generate Transcript"):
 
-    if not youtube_url:
+    try:
+        # Validate before doing any work.
+        normalize_youtube_url(youtube_url)
 
-        st.warning(
-            "Please enter a YouTube URL."
-        )
+        status = st.empty()
+        status.info("Downloading, processing and transcribing audio...")
 
-    else:
+        with st.spinner("This can take a few minutes for long videos..."):
+            transcript = transcribe_youtube(youtube_url)
 
-        try:
+        st.session_state["transcript"] = transcript
+        # A new transcript invalidates any previous summary/quiz.
+        st.session_state.pop("summary", None)
+        st.session_state.pop("mcqs", None)
 
-            status = st.empty()
+        status.success("Transcript generated successfully!")
 
-            status.info(
-                "Downloading and processing audio..."
-            )
+    except Exception as e:
+        show_error("Error", e)
 
-            chunks = process_audio_from_youtube(
-                youtube_url
-            )
-
-            status.info(
-                "Generating transcript..."
-            )
-
-            transcript = transcribe_chunks(
-                chunks
-            )
-
-            st.session_state[
-                "transcript"
-            ] = transcript
-
-            status.success(
-                "Transcript generated successfully!"
-            )
-
-        except Exception as e:
-
-            st.error(
-                f"Error: {str(e)}"
-            )
 search_term = st.text_input(
     "🔍 Search Transcript"
 )
 
-if (
-    search_term
-    and "transcript" in st.session_state
-):
+if search_term and "transcript" in st.session_state:
 
-    if search_term.lower() in st.session_state[
-        "transcript"
-    ].lower():
-
-        st.success(
-            f"Found '{search_term}'"
-        )
-
+    count = st.session_state["transcript"].lower().count(search_term.lower())
+    if count:
+        st.success(f"Found '{search_term}' ({count} match{'es' if count > 1 else ''})")
     else:
+        st.warning(f"'{search_term}' not found")
 
-        st.warning(
-            f"'{search_term}' not found"
-        )
 tab1, tab2, tab3 = st.tabs(
     [
         "📄 Transcript",
@@ -142,175 +134,96 @@ tab1, tab2, tab3 = st.tabs(
         "📚 Quiz"
     ]
 )
-# Display Transcript
 
-if "transcript" in st.session_state:
+# =========================
+# TRANSCRIPT TAB
+# =========================
 
-    st.subheader(
-        "📄 Transcript"
-    )
+with tab1:
 
-    st.text_area(
-        "Transcript",
-        st.session_state[
-            "transcript"
-        ],
-        height=400
-    )
+    if "transcript" in st.session_state:
 
-    st.download_button(
-        label="⬇ Download Transcript",
-        data=st.session_state[
-            "transcript"
-        ],
-        file_name="transcript.txt",
-        mime="text/plain"
-    )
-if "transcript" in st.session_state:
+        transcript = st.session_state["transcript"]
 
-    col1, col2 = st.columns(2)
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("Words", len(transcript.split()))
+        with col2:
+            st.metric("Status", "Complete")
 
-    with col1:
-        st.metric(
-            "Words",
-            len(
-                st.session_state[
-                    "transcript"
-                ].split()
-            )
+        st.subheader("📄 Transcript")
+        st.text_area("Transcript", transcript, height=400)
+
+        st.download_button(
+            label="⬇ Download Transcript",
+            data=transcript,
+            file_name="transcript.txt",
+            mime="text/plain"
         )
+    else:
+        st.info("Generate a transcript to see it here.")
 
-    with col2:
-        st.metric(
-            "Status",
-            "Complete"
+# =========================
+# SUMMARY TAB
+# =========================
+
+with tab2:
+
+    if "transcript" in st.session_state and SUMMARY_AVAILABLE:
+
+        if st.button("Generate Summary"):
+            try:
+                with st.spinner("Generating Summary..."):
+                    st.session_state["summary"] = summarize_transcript(
+                        st.session_state["transcript"]
+                    )
+            except Exception as e:
+                show_error("Summary Error", e)
+
+    if "summary" in st.session_state:
+
+        st.subheader("📝 AI Summary")
+        st.write(st.session_state["summary"])
+
+        st.download_button(
+            label="⬇ Download Summary",
+            data=st.session_state["summary"],
+            file_name="summary.txt",
+            mime="text/plain"
         )
+    elif "transcript" not in st.session_state:
+        st.info("Generate a transcript first.")
 
 # =========================
-# SUMMARY
+# QUIZ TAB
 # =========================
 
-if (
-    "transcript" in st.session_state
-    and SUMMARY_AVAILABLE
-):
+with tab3:
 
-    if st.button(
-        "Generate Summary"
-    ):
+    if "transcript" in st.session_state and MCQ_AVAILABLE:
 
-        try:
+        if st.button("Generate MCQs"):
+            try:
+                with st.spinner("Generating MCQs..."):
+                    st.session_state["mcqs"] = generate_mcqs(
+                        st.session_state["transcript"]
+                    )
+            except Exception as e:
+                show_error("MCQ Error", e)
 
-            with st.spinner(
-                "Generating Summary..."
-            ):
+    if "mcqs" in st.session_state:
 
-                chunks = split_transcript(
-                    st.session_state[
-                        "transcript"
-                    ]
-                )
+        st.subheader("📚 Generated Quiz")
+        st.text_area("Quiz", st.session_state["mcqs"], height=500)
 
-                chunk_summaries = summarize_chunks(
-                    chunks
-                )
-
-                final_summary = combine_summaries(
-                    chunk_summaries
-                )
-
-                st.session_state[
-                    "summary"
-                ] = final_summary
-
-        except Exception as e:
-
-            st.error(
-                f"Summary Error: {str(e)}"
-            )
-
-# Display Summary
-
-if "summary" in st.session_state:
-
-    st.subheader(
-        "📝 AI Summary"
-    )
-
-    st.write(
-        st.session_state[
-            "summary"
-        ]
-    )
-
-    st.download_button(
-        label="⬇ Download Summary",
-        data=st.session_state[
-            "summary"
-        ],
-        file_name="summary.txt",
-        mime="text/plain"
-    )
-
-# =========================
-# MCQs
-# =========================
-
-if (
-    "transcript" in st.session_state
-    and MCQ_AVAILABLE
-):
-
-    if st.button(
-        "Generate MCQs"
-    ):
-
-        try:
-
-            with st.spinner(
-                "Generating MCQs..."
-            ):
-
-                mcqs = generate_mcqs(
-                    st.session_state[
-                        "transcript"
-                    ]
-                )
-
-                st.session_state[
-                    "mcqs"
-                ] = mcqs
-
-        except Exception as e:
-
-            st.error(
-                f"MCQ Error: {str(e)}"
-            )
-
-# Display MCQs
-
-if "mcqs" in st.session_state:
-
-    st.subheader(
-        "📚 Generated Quiz"
-    )
-
-    st.text_area(
-        "Quiz",
-        st.session_state[
-            "mcqs"
-        ],
-        height=500
-    )
-
-    st.download_button(
-        label="⬇ Download Quiz",
-        data=st.session_state[
-            "mcqs"
-        ],
-        file_name="quiz.txt",
-        mime="text/plain"
-    )
+        st.download_button(
+            label="⬇ Download Quiz",
+            data=st.session_state["mcqs"],
+            file_name="quiz.txt",
+            mime="text/plain"
+        )
+    elif "transcript" not in st.session_state:
+        st.info("Generate a transcript first.")
 
 # Footer
 

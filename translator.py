@@ -1,48 +1,30 @@
-from utils.audio_processor import process_audio_from_youtube
-from core.transcriber import transcribe_chunks
+"""CLI: translate a Hindi (or other non-English) YouTube video to English text."""
+
+import sys
+
+from core.exceptions import VideoAssistantError
+from core.logging_config import get_logger, setup_logging
+from core.pipeline import save_text, transcribe_youtube
+
+logger = get_logger("translator")
 
 
-def translate_hindi_video():
+def translate_hindi_video() -> int:
+    setup_logging()
+    video_url = sys.argv[1] if len(sys.argv) > 1 else input("Enter Hindi YouTube URL: ")
 
-    VIDEO_URL = input(
-        "Enter Hindi YouTube URL: "
-    )
+    try:
+        transcript = transcribe_youtube(video_url, translate=True)
+    except VideoAssistantError as exc:
+        logger.error("%s", exc.user_message)
+        return 1
 
-    print(
-        "\nDownloading and processing audio...\n"
-    )
-
-    chunks = process_audio_from_youtube(
-        VIDEO_URL
-    )
-
-    print(
-        "\nTranslating Hindi → English...\n"
-    )
-
-    transcript = transcribe_chunks(
-        chunks,
-        translate=True
-    )
-
-    with open(
-        "translated_output.txt",
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        file.write(transcript)
-
-    print(
-        "\nTranslation completed!"
-    )
-
-    print(
-        "\nFULL TRANSLATION:\n"
-    )
-
+    save_text("translated_output.txt", transcript)
+    logger.info("Translation saved to translated_output.txt")
+    print("\nFULL TRANSLATION:\n")
     print(transcript)
+    return 0
 
 
 if __name__ == "__main__":
-    translate_hindi_video()
+    sys.exit(translate_hindi_video())

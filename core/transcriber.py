@@ -1,10 +1,14 @@
-import whisper
-import os
+"""Speech-to-text with OpenAI Whisper."""
 
-# Load model name from environment
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
+from __future__ import annotations
 
-# Global cached model
+from core.config import get_settings
+from core.exceptions import TranscriptionError
+from core.logging_config import get_logger
+
+logger = get_logger(__name__)
+
+# Global cached model (loading Whisper is slow, so do it once per process).
 _model = None
 
 
@@ -12,49 +16,47 @@ def load_model():
     global _model
 
     if _model is None:
-        print(f"Loading Whisper model: {WHISPER_MODEL}...")
-        _model = whisper.load_model(WHISPER_MODEL)
-        print("Model loaded successfully!")
+        import whisper  # imported lazily: pulls in torch, which is slow to load
+
+        model_name = get_settings().whisper_model
+        logger.info("Loading Whisper model: %s", model_name)
+        _model = whisper.load_model(model_name)
+        logger.info("Whisper model loaded")
 
     return _model
 
 
 def transcribe_chunk(chunk_path: str, translate: bool = False) -> str:
-    """
-    Transcribes or translates a single audio chunk.
-    """
-
+    """Transcribe (or translate to English) a single audio chunk."""
     model = load_model()
-
     task = "translate" if translate else "transcribe"
-
-    result = model.transcribe(
-    chunk_path,
-    task=task,
-    fp16=False
-)
-
+    result = model.transcribe(chunk_path, task=task, fp16=False)
     return result["text"]
 
 
 def transcribe_chunks(chunks: list[str], translate: bool = False) -> str:
+    """Transcribe multiple chunks in order and join the text.
+
+    A failing chunk is logged and skipped so one bad segment doesn't lose
+    the whole video, but if every chunk fails a ``TranscriptionError`` is raised.
     """
-    Transcribes multiple chunks and combines them.
-    """
+    if not chunks:
+        raise TranscriptionError("There is no audio to transcribe.")
 
-    full_transcription = ""
+    parts: list[str] = []
+    failures = 0
 
-    for i, chunk in enumerate(chunks):
-        print(f"Transcribing chunk {i + 1}/{len(chunks)}")
-
+    for i, chunk in enumerate(chunks, start=1):
+        logger.info("Transcribing chunk %d/%d", i, len(chunks))
         try:
-            text = transcribe_chunk(chunk, translate)
+            parts.append(transcribe_chunk(chunk, translate).strip())
+        except Exception:
+            failures += 1
+            logger.exception("Error transcribing chunk %d/%d", i, len(chunks))
 
-            full_transcription += text + "\n"
+    if failures == len(chunks):
+        raise TranscriptionError("Transcription failed for every audio chunk.")
+    if failures:
+        logger.warning("%d of %d chunk(s) failed and were skipped", failures, len(chunks))
 
-            print("Chunk transcription completed!")
-
-        except Exception as e:
-            print(f"Error transcribing {chunk}: {e}")
-
-    return full_transcription.strip()
+    return "\n".join(p for p in parts if p).strip()

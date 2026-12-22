@@ -1,0 +1,36 @@
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# --- Downloads / generated media ---
+downloads/
+*.mp3
+*.wav
+*.webm
+*.m4a
+*.part
+
+# --- Generated outputs ---
+transcript.txt
+transcript_test.txt
+translated_output.txt
+summary.txt
+quiz.txt
+
+# --- Local scratch scripts (may print secrets) ---
+test_key.py
+test_mistral.py
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

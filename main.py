@@ -1,21 +1,35 @@
-from utils.audio_processor import process_audio_from_youtube
-from core.transcriber import transcribe_chunks
+"""CLI: transcribe a YouTube video and save it to transcript.txt.
 
-youtube_url = "https://youtu.be/63Kr3HFECHM?si=QW2l21lJxuFUxu7I"
+Usage: python main.py [YOUTUBE_URL]
+"""
 
-print("Starting audio processing...\n")
+import sys
 
-chunks = process_audio_from_youtube(youtube_url)
+from core.exceptions import VideoAssistantError
+from core.logging_config import get_logger, setup_logging
+from core.pipeline import save_text, transcribe_youtube
 
-print("\nStarting transcription...\n")
+DEFAULT_URL = "https://youtu.be/63Kr3HFECHM"
 
-transcript = transcribe_chunks(chunks)
+logger = get_logger("main")
 
-# Save transcript
-with open("transcript.txt", "w", encoding="utf-8") as f:
-    f.write(transcript)
 
-print("\nTranscript saved successfully!")
+def main() -> int:
+    setup_logging()
+    url = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_URL
 
-print("\nFinal Transcript:\n")
-print(transcript)
+    try:
+        transcript = transcribe_youtube(url)
+    except VideoAssistantError as exc:
+        logger.error("%s", exc.user_message)
+        return 1
+
+    save_text("transcript.txt", transcript)
+    logger.info("Transcript saved to transcript.txt")
+    print("\nFinal Transcript:\n")
+    print(transcript)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,26 +1,27 @@
-import whisper
+"""Transcription with [MM:SS] timestamps per segment."""
 
-model = whisper.load_model("small")
+from __future__ import annotations
 
-def transcribe_with_timestamps(audio_file):
+from core.transcriber import load_model
 
-    result = model.transcribe(
-        audio_file,
-        fp16=False
+
+def format_timestamp(seconds: float) -> str:
+    total = int(seconds)
+    hours, remainder = divmod(total, 3600)
+    mins, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours:d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def format_segments(segments: list[dict]) -> str:
+    return "".join(
+        f"[{format_timestamp(seg['start'])}] {seg['text']}\n" for seg in segments
     )
 
-    transcript = ""
 
-    for segment in result["segments"]:
-
-        start = int(segment["start"])
-
-        mins = start // 60
-        secs = start % 60
-
-        transcript += (
-            f"[{mins:02d}:{secs:02d}] "
-            f"{segment['text']}\n"
-        )
-
-    return transcript
+def transcribe_with_timestamps(audio_file: str) -> str:
+    # Reuses the shared, lazily loaded Whisper model instead of loading a
+    # second copy at import time.
+    result = load_model().transcribe(audio_file, fp16=False)
+    return format_segments(result["segments"])
