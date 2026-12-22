@@ -20,6 +20,8 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 | MCQ quiz generation (Mistral) | `core/mcq_generator.py` |
 | Web UI with search, tabs and downloads | `app.py` |
 | REST API with background jobs + OpenAPI docs | `api/` |
+| Multi-user accounts (JWT access + refresh tokens) | `api/auth_service.py`, `api/security.py` |
+| PostgreSQL storage + Alembic migrations | `db/`, `alembic/` |
 
 ---
 
@@ -50,10 +52,24 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
    routers/        thin handlers: validate → enqueue job → 202 Accepted
    schemas.py      Pydantic request/response models
    services.py     AIServices: adapters over core/ + utils/ (injected via Depends)
-   jobs.py         JobManager: in-memory job store + thread pools
+   jobs.py         JobManager: jobs stored in PostgreSQL + thread pools
                      media pool (download + Whisper, 1 worker) · llm pool (Mistral)
-   workflows.py    background work functions run by the pools
+   workflows.py    background work functions; save results to the database
    errors.py       exception → {code, HTTP status} mapping, uniform error body
+   security.py     Argon2id password hashing, JWT access tokens, refresh token hashing
+   auth_service.py register / login / refresh rotation / logout / revocation
+   repository.py   owner-scoped queries: every private lookup filters by user
+   dependencies.py get_db, get_current_user (required on every private route)
+
+ Database (db/, alembic/):
+   users ─┬─ refresh_tokens, revoked_access_tokens
+          ├─ videos ─┬─ transcripts ── transcript_segments (start/end seconds)
+          │          ├─ summaries
+          │          ├─ quizzes ─┬─ quiz_questions
+          │          │           └─ quiz_attempts
+          │          ├─ chat_sessions ── chat_messages
+          │          └─ saved_videos
+          └─ processing_jobs (→ video, transcript, summary, quiz they produced)
 
  Cross-cutting:
    core/config.py          settings from environment / .env
@@ -70,6 +86,7 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 - Python 3.11+ (tested on 3.13)
 - [FFmpeg](https://ffmpeg.org/download.html), either on your `PATH` or referenced by `FFMPEG_PATH`
 - A [Mistral API key](https://console.mistral.ai/) (only needed for summary and quiz)
+- PostgreSQL 14+ for the REST API (easiest: Docker, see below). The Streamlit app doesn't need it.
 
 ### 2. Install
 ```bash
@@ -89,7 +106,19 @@ pip install -r requirements-dev.txt
 cp .env.example .env    # Windows: copy .env.example .env
 ```
 Edit `.env` and set at least `MISTRAL_API_KEY`, plus `FFMPEG_PATH` if FFmpeg isn't on your PATH.
+For the API, also set `DATABASE_URL` and `JWT_SECRET_KEY`:
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # paste as JWT_SECRET_KEY
+```
 **Never commit `.env`.** It is listed in `.gitignore`.
+
+### 4. Database (for the REST API)
+```bash
+docker compose up -d          # local PostgreSQL on 127.0.0.1:5432 (see docker-compose.yml)
+alembic upgrade head          # create / update tables
+```
+After changing models in `db/models.py`, create a migration with
+`alembic revision --autogenerate -m "describe change"`, review it, then `alembic upgrade head`.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -106,7 +135,12 @@ Edit `.env` and set at least `MISTRAL_API_KEY`, plus `FFMPEG_PATH` if FFmpeg isn
 | `MEDIA_WORKERS` | `1` | Parallel download+Whisper jobs (API) |
 | `LLM_WORKERS` | `2` | Parallel Mistral jobs (API) |
 | `MAX_PENDING_JOBS` | `20` | Active jobs before API returns 429 |
-| `MAX_STORED_JOBS` | `200` | Finished jobs kept in memory |
+| `MAX_ACTIVE_JOBS_PER_USER` | `3` | Active jobs per user before 429 |
+| `DATABASE_URL` | — | PostgreSQL URL (required for the API) |
+| `APP_ENV` | `development` | `production` makes `JWT_SECRET_KEY` mandatory |
+| `JWT_SECRET_KEY` | random per process (dev only) | Signs access tokens; 32+ characters |
+| `ACCESS_TOKEN_MINUTES` | `15` | Access token lifetime |
+| `REFRESH_TOKEN_DAYS` | `14` | Refresh token lifetime |
 | `LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 ---
@@ -124,30 +158,48 @@ uvicorn api.main:app --reload
 ```
 Interactive docs: http://127.0.0.1:8000/docs (Swagger) · http://127.0.0.1:8000/redoc
 
+Everything except `/health`, `/ready`, register, login and refresh needs
+`Authorization: Bearer <access_token>`. Users only ever see their own data; another
+user's resource returns `404`, exactly like one that doesn't exist.
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Liveness probe |
-| GET | `/ready` | Readiness (FFmpeg + Mistral key); 503 if not ready |
+| GET | `/ready` | Readiness (database, FFmpeg, Mistral key); 503 if not ready |
+| POST | `/api/v1/auth/register` | Create an account |
+| POST | `/api/v1/auth/login` | Get access + refresh tokens |
+| POST | `/api/v1/auth/refresh` | Rotate tokens (old refresh token becomes invalid) |
+| POST | `/api/v1/auth/logout` | Revoke current access token (+ refresh token if sent) |
+| POST | `/api/v1/auth/logout-all` | Revoke every session |
+| GET | `/api/v1/auth/me` | Current user |
 | POST | `/api/v1/videos` | Full pipeline: transcript (+ translate) + summary + quiz |
 | POST | `/api/v1/transcriptions` | Transcribe a video |
 | POST | `/api/v1/translations` | Translate speech to English |
-| POST | `/api/v1/summaries` | Summarize `transcript` text or a `source_job_id` |
-| POST | `/api/v1/quizzes` | Quiz from `transcript` text or a `source_job_id` |
-| GET | `/api/v1/jobs` | List recent jobs |
-| GET | `/api/v1/jobs/{id}` | Job status and stage |
-| GET | `/api/v1/jobs/{id}/result` | Job result (409 until it succeeds) |
+| POST | `/api/v1/summaries` | Summarize `transcript` text, a `transcript_id` or a `source_job_id` |
+| POST | `/api/v1/quizzes` | Quiz from `transcript` text, a `transcript_id` or a `source_job_id` |
+| GET | `/api/v1/jobs` · `/jobs/{id}` · `/jobs/{id}/result` | Your jobs, status, result |
+| GET/DELETE | `/api/v1/library/videos[/{id}]` | Your videos (delete cascades) |
+| GET | `/api/v1/library/videos/{id}/transcripts` · `/library/transcripts/{id}` | Transcripts with timestamped segments |
+| GET | `/api/v1/library/summaries[/{id}]` | Your summaries |
+| GET | `/api/v1/library/quizzes[/{id}]` | Your quizzes (answers hidden) |
+| POST/GET | `/api/v1/library/quizzes/{id}/attempts` | Submit answers, see scores |
+| GET/POST/DELETE | `/api/v1/library/saved-videos[/{id}]` | Bookmarked videos |
+| POST/GET/DELETE | `/api/v1/chat/sessions[/{id}]` | Chat sessions per video |
+| GET/POST | `/api/v1/chat/sessions/{id}/messages` | Chat messages |
 
-All processing endpoints return `202 Accepted` with a `job_id`. Poll the status URL, then fetch the result:
 ```bash
-curl -X POST localhost:8000/api/v1/videos -H "content-type: application/json" \
+curl -X POST localhost:8000/api/v1/auth/register -H "content-type: application/json" \
+     -d '{"email": "me@example.com", "password": "a-long-passw0rd"}'
+TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H "content-type: application/json" \
+     -d '{"email": "me@example.com", "password": "a-long-passw0rd"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+curl -X POST localhost:8000/api/v1/videos -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
      -d '{"url": "https://youtu.be/jNQXAC9IVRw", "summarize": true, "quiz": true}'
-curl localhost:8000/api/v1/jobs/<job_id>
-curl localhost:8000/api/v1/jobs/<job_id>/result
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/jobs/<job_id>/result
 ```
 Errors always look like `{"error": {"code": "invalid_url", "message": "..."}}`.
 
-> Jobs live in memory: they are lost on restart, and you should run a single API
-> process (`uvicorn` without `--workers N`).
+> Background jobs run in the API process. Run a single API process (`uvicorn`
+> without `--workers N`). Jobs interrupted by a restart are marked failed.
 
 ### Command line
 ```bash
@@ -161,22 +213,30 @@ python test.py                                 # manual end-to-end smoke test (n
 
 ## Testing
 ```bash
-pytest
+pytest                                    # SQLite, no services needed
+TEST_DATABASE_URL=postgresql+psycopg2://user:pw@localhost:5432/empty_test_db pytest   # also on PostgreSQL
 ```
-The unit tests in `tests/` mock yt-dlp, FFmpeg, Whisper and Mistral, so they need
-no network, no FFmpeg and no API key. They never call paid APIs.
+The tests mock yt-dlp, FFmpeg, Whisper and Mistral, so they need no network,
+no FFmpeg and no API key, and never call paid APIs. `TEST_DATABASE_URL` must point
+to an **empty, throwaway** database: tables are dropped between tests.
+`tests/test_isolation.py` proves users can't read, change or reference each other's data.
 
 ---
 
 ## Security notes
 - Secrets come only from environment variables or `.env`. `Settings` hides the key from `repr()`, and the log handler redacts it.
+- Passwords are hashed with Argon2id; refresh tokens are stored only as SHA-256 hashes. No plaintext passwords or tokens are stored or logged.
+- Access tokens are short-lived (15 min) HS256 JWTs with a pinned algorithm. Logout adds the token to a deny-list; logout-all invalidates every earlier token.
+- Refresh tokens are single-use. Reusing an old one revokes that whole login session (stolen-token detection).
+- Login returns the same error for a wrong password and an unknown email, with equal timing.
 - The web UI accepts **only YouTube video URLs**. Local file paths, playlists and other hosts are rejected, which stops users from making FFmpeg read files on the server.
 - FFmpeg is always called with an argument list (never a shell) and a timeout.
 - Downloaded files are named by video id, never by the video title.
 
 ## Roadmap
 - Chat with the video (RAG). `core/chat_with_video.py` is a placeholder.
-- Persistent job store / external queue (Redis, Celery) for multi-process API deployments
-- API authentication and rate limiting
+- External job queue (Redis, Celery) for multi-process API deployments
+- Rate limiting and account lockout on login
+- AI replies in chat sessions (storage exists; generation pending RAG)
 - Timestamped transcript and translation in the web UI
 - PDF export
