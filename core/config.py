@@ -62,6 +62,12 @@ class Settings:
     max_mcq_input_chars: int = 30_000
     subprocess_timeout_seconds: int = 900
 
+    # --- API / background jobs ---
+    media_workers: int = 1
+    llm_workers: int = 2
+    max_pending_jobs: int = 20
+    max_stored_jobs: int = 200
+
     # --- Logging ---
     log_level: str = "INFO"
 
@@ -113,6 +119,10 @@ def load_settings() -> Settings:
         max_llm_input_chars=_get_int("MAX_LLM_INPUT_CHARS", 120_000),
         max_mcq_input_chars=_get_int("MAX_MCQ_INPUT_CHARS", 30_000),
         subprocess_timeout_seconds=_get_int("SUBPROCESS_TIMEOUT_SECONDS", 900),
+        media_workers=_get_int("MEDIA_WORKERS", 1),
+        llm_workers=_get_int("LLM_WORKERS", 2),
+        max_pending_jobs=_get_int("MAX_PENDING_JOBS", 20),
+        max_stored_jobs=_get_int("MAX_STORED_JOBS", 200),
         log_level=_get_str("LOG_LEVEL", "INFO").upper(),
     )
 
