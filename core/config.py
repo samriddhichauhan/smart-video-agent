@@ -66,7 +66,17 @@ class Settings:
     media_workers: int = 1
     llm_workers: int = 2
     max_pending_jobs: int = 20
-    max_stored_jobs: int = 200
+    max_active_jobs_per_user: int = 3
+
+    # --- Database ---
+    database_url: str | None = field(default=None, repr=False)  # may embed a password
+
+    # --- Auth ---
+    app_env: str = "development"
+    jwt_secret_key: str | None = field(default=None, repr=False)
+    jwt_issuer: str = "ai-video-assistant"
+    access_token_minutes: int = 15
+    refresh_token_days: int = 14
 
     # --- Logging ---
     log_level: str = "INFO"
@@ -89,6 +99,18 @@ class Settings:
                 "or set FFMPEG_PATH in your .env file."
             )
         return self.ffmpeg_path
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    def require_database_url(self) -> str:
+        if not self.database_url:
+            raise ConfigurationError(
+                "DATABASE_URL is not set. Example: "
+                "postgresql+psycopg2://user:password@localhost:5432/video_assistant"
+            )
+        return self.database_url
 
     def require_mistral_api_key(self) -> str:
         if not self.mistral_api_key:
@@ -122,7 +144,13 @@ def load_settings() -> Settings:
         media_workers=_get_int("MEDIA_WORKERS", 1),
         llm_workers=_get_int("LLM_WORKERS", 2),
         max_pending_jobs=_get_int("MAX_PENDING_JOBS", 20),
-        max_stored_jobs=_get_int("MAX_STORED_JOBS", 200),
+        max_active_jobs_per_user=_get_int("MAX_ACTIVE_JOBS_PER_USER", 3),
+        database_url=os.getenv("DATABASE_URL") or None,
+        app_env=_get_str("APP_ENV", "development").lower(),
+        jwt_secret_key=os.getenv("JWT_SECRET_KEY") or None,
+        jwt_issuer=_get_str("JWT_ISSUER", "ai-video-assistant"),
+        access_token_minutes=_get_int("ACCESS_TOKEN_MINUTES", 15),
+        refresh_token_days=_get_int("REFRESH_TOKEN_DAYS", 14),
         log_level=_get_str("LOG_LEVEL", "INFO").upper(),
     )
 

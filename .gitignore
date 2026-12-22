@@ -18,6 +18,11 @@ downloads/
 *.m4a
 *.part
 
+# --- Local databases ---
+*.db
+*.db-wal
+*.db-shm
+
 # --- Generated outputs ---
 transcript.txt
 transcript_test.txt
