@@ -42,8 +42,35 @@ class JobFailedError(VideoAssistantError):
     """The job finished with an error, so it has no result."""
 
 
+class AuthenticationError(VideoAssistantError):
+    """Missing, invalid, expired or revoked credentials."""
+
+    user_message = "Not authenticated."
+
+
+class EmailTakenError(VideoAssistantError):
+    """Registration with an email that already has an account."""
+
+
+class ResourceNotFoundError(VideoAssistantError):
+    """The resource doesn't exist *or belongs to another user* (never reveal which)."""
+
+
+class ConflictError(VideoAssistantError):
+    """The request conflicts with the current state of a resource."""
+
+
+class InvalidAttemptError(VideoAssistantError):
+    """A quiz attempt doesn't match the quiz's questions."""
+
+
 # exception class -> (error code, HTTP status). Checked in order, first match wins.
 ERROR_MAP: list[tuple[type[VideoAssistantError], str, int]] = [
+    (AuthenticationError, "not_authenticated", 401),
+    (EmailTakenError, "email_taken", 409),
+    (ResourceNotFoundError, "not_found", 404),
+    (ConflictError, "conflict", 409),
+    (InvalidAttemptError, "invalid_attempt", 422),
     (InvalidURLError, "invalid_url", 422),
     (ProcessingLimitError, "processing_limit_exceeded", 413),
     (QueueFullError, "queue_full", 429),
@@ -75,7 +102,8 @@ async def _app_error_handler(request: Request, exc: VideoAssistantError) -> JSON
     code, status = describe_error(exc)
     if status >= 500:
         logger.warning("%s %s -> %s: %s", request.method, request.url.path, code, exc.user_message)
-    return JSONResponse(error_body(code, exc.user_message), status_code=status)
+    headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+    return JSONResponse(error_body(code, exc.user_message), status_code=status, headers=headers)
 
 
 async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
