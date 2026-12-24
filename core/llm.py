@@ -6,8 +6,8 @@ from core.config import get_settings
 from core.exceptions import LLMError
 
 
-def get_llm(temperature: float = 0):
-    """Return a configured ``ChatMistralAI`` instance.
+def get_llm(temperature: float = 0, **options):
+    """Return a configured ``ChatMistralAI`` instance. ``options`` are passed through.
 
     Raises ``ConfigurationError`` if ``MISTRAL_API_KEY`` is missing.
     """
@@ -18,6 +18,7 @@ def get_llm(temperature: float = 0):
         model=settings.mistral_model,
         mistral_api_key=settings.require_mistral_api_key(),
         temperature=temperature,
+        **options,
     )
 
 
