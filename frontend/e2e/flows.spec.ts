@@ -1,0 +1,299 @@
+import { readFile } from "node:fs/promises";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const PASSWORD = "a-long-passw0rd";
+const VIDEO = "https://youtu.be/jNQXAC9IVRw";
+let n = 0;
+
+async function register(page: Page, next = "") {
+  const email = `user-${process.pid}-${Date.now()}-${n++}@example.com`;
+  await page.goto(`/register${next}`);
+  await page.getByLabel("Name (optional)").fill("Sam");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.waitForURL(next ? /\/submit/ : /\/dashboard/);
+  return email;
+}
+
+/** Runs a video through the real job queue and opens its workspace. */
+async function study(page: Page, { summary = true, quiz = true } = {}) {
+  await page.goto("/submit");
+  await page.getByLabel("YouTube link").fill(VIDEO);
+  if (!summary) await page.getByRole("checkbox", { name: "AI summary" }).click();
+  if (!quiz) await page.getByRole("checkbox", { name: "Multiple-choice quiz" }).click();
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByRole("heading", { name: "Your video is ready" })).toBeVisible({ timeout: 25_000 });
+  await page.getByRole("link", { name: "Open study page" }).click();
+  await expect(page.getByRole("heading", { name: "Me at the zoo" })).toBeVisible();
+}
+
+const nav = (page: Page) => page.getByRole("navigation", { name: "Main" }).filter({ visible: true });
+
+test("landing link survives registration and becomes a processed video @mobile", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("YouTube link").fill(VIDEO);
+  await page.getByRole("button", { name: "Start studying" }).click();
+  await expect(page).toHaveURL(/\/login\?next=/);
+  const next = new URL(page.url()).search;
+  await register(page, next);
+  await expect(page.getByLabel("YouTube link")).toHaveValue(VIDEO);
+
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByRole("heading", { name: "Processing your video" })).toBeVisible();
+  await page.reload(); // progress lives in the URL
+  await expect(page.getByRole("heading", { name: "Your video is ready" })).toBeVisible({ timeout: 25_000 });
+  await page.getByRole("link", { name: "Open study page" }).click();
+  await expect(page.getByRole("heading", { name: "Me at the zoo" })).toBeVisible();
+  await expect(page.getByText("they have really long trunks")).toBeVisible();
+});
+
+test("login, wrong password, log out and route protection", async ({ page }) => {
+  const email = await register(page);
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await page.goto("/library");
+  await expect(page).toHaveURL(/\/login\?next=%2Flibrary/);
+
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill("wrong-passw0rd");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page.getByText("Invalid email or password.")).toBeVisible();
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/library$/);
+});
+
+test("registration explains weak passwords and taken emails", async ({ page, browser }) => {
+  const email = await register(page);
+  const other = await (await browser.newContext()).newPage();
+  await other.goto("/register");
+  await other.getByLabel("Email").fill(email);
+  await other.getByLabel("Password").fill("short");
+  await other.getByRole("button", { name: "Create account" }).click();
+  await expect(other.getByRole("alert").filter({ hasText: "Use at least 10 characters" })).toBeVisible();
+  await other.getByLabel("Password").fill(PASSWORD);
+  await other.getByRole("button", { name: "Create account" }).click();
+  await expect(other.getByText("An account with this email already exists.")).toBeVisible();
+  await other.context().close();
+});
+
+test("expired access tokens refresh without ending the session", async ({ page, context }) => {
+  await register(page);
+  for (let i = 0; i < 3; i++) {
+    await context.clearCookies({ name: "ava_access" });
+    await page.reload(); // several requests at once, all holding the same single-use token
+    await expect(page.getByRole("heading", { name: "No videos yet" })).toBeVisible();
+  }
+  const cookies = await context.cookies();
+  expect(cookies.filter((c) => c.name.startsWith("ava_")).map((c) => c.httpOnly)).toEqual([true, true]);
+
+  await context.addCookies([{ name: "ava_refresh", value: "x".repeat(43), url: "http://localhost:3100" }]);
+  await context.clearCookies({ name: "ava_access" });
+  await page.goto("/dashboard");
+  await expect(page).toHaveURL(/\/login\?next=%2Fdashboard/);
+});
+
+test("the proxy hides token endpoints and rejects other origins", async ({ page }) => {
+  await register(page);
+  const headers = { origin: "http://localhost:3100" };
+  expect((await page.request.post("/api/v1/auth/refresh", { data: {}, headers })).status()).toBe(404);
+  const evil = { origin: "https://evil.test" };
+  expect((await page.request.post("/api/v1/videos", { data: { url: VIDEO }, headers: evil })).status()).toBe(403);
+  expect((await page.request.post("/api/session/logout", { data: {}, headers: evil })).status()).toBe(403);
+});
+
+test("workspace: transcript search, summary, export and chat @mobile", async ({ page }) => {
+  await register(page);
+  await study(page);
+
+  const player = page.getByRole("region", { name: "Video player: Me at the zoo" });
+  const [frame, box] = [await player.locator("iframe").boundingBox(), await player.boundingBox()];
+  expect([frame!.width, frame!.height].map(Math.round)).toEqual([box!.width, box!.height].map(Math.round));
+
+  await page.getByLabel("Search transcript").fill("TRUNKS");
+  await expect(page.getByText("1 matching line")).toBeVisible();
+  await expect(page.locator("mark")).toHaveText("trunks");
+  await page.getByLabel("Search transcript").fill("giraffe");
+  await expect(page.getByText("Nobody says “giraffe” in this video.")).toBeVisible();
+  await page.getByLabel("Search transcript").fill("");
+  await page.getByRole("button", { name: /Play from 0:12/ }).click();
+  await expect(page.getByRole("button", { name: /Play from 0:12/ })).toHaveAttribute("aria-current", "true");
+
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await expect(page.getByRole("heading", { name: "Executive Summary" })).toBeVisible();
+  expect(await page.evaluate(() => "__xss" in window)).toBe(false);
+
+  await page.getByRole("button", { name: "Export" }).click();
+  const waiting = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: "Subtitles (.srt)", exact: true }).click();
+  const file = await waiting;
+  expect(file.suggestedFilename()).toBe("Me-at-the-zoo-subtitles.srt");
+  expect(await readFile(await file.path(), "utf8")).toContain("00:00:04,000 --> 00:00:08,000\nThe cool thing");
+
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await expect(page.getByText("AI answers aren’t available yet.")).toBeVisible();
+  await page.getByLabel("Your question").fill("Why trunks?");
+  await page.getByRole("button", { name: "Save question" }).click();
+  await expect(page.getByRole("log")).toContainText("Why trunks?");
+  await page.reload();
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await expect(page.getByRole("log")).toContainText("Why trunks?");
+});
+
+test("summary and quiz can be created later, and the quiz is scored", async ({ page }) => {
+  await register(page);
+  await study(page, { summary: false, quiz: false });
+
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await page.getByRole("button", { name: "Create summary" }).click();
+  await expect(page.getByRole("heading", { name: "Executive Summary" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Quiz" }).click();
+  await page.getByRole("button", { name: "Create quiz" }).click();
+  await expect(page.getByText("Question 1 of 3")).toBeVisible();
+  await page.getByLabel("Right 1").check();
+  await page.getByRole("tab", { name: "Transcript" }).click(); // answers survive a tab change
+  await page.getByRole("tab", { name: "Quiz" }).click();
+  await expect(page.getByLabel("Right 1")).toBeChecked();
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByLabel("Wrong 2").check();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("1 question left blank")).toBeVisible();
+  await page.getByRole("button", { name: "Check answers" }).click();
+  await expect(page.getByRole("heading", { name: "You got 1 of 3" })).toBeVisible();
+  await expect(page.getByText("You skipped this one.")).toBeVisible();
+
+  await nav(page).getByRole("link", { name: "Quizzes" }).click();
+  await page.getByRole("link", { name: /Me at the zoo/ }).click();
+  await expect(page.getByRole("region", { name: "Past attempts" })).toContainText("1 of 3");
+});
+
+test("library: save, search, unsave and delete", async ({ page }) => {
+  await register(page);
+  await nav(page).getByRole("link", { name: "Library" }).click();
+  await expect(page.getByRole("heading", { name: "Nothing saved yet" })).toBeVisible();
+  await study(page, { summary: false, quiz: false });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeVisible();
+
+  await nav(page).getByRole("link", { name: "Library" }).click();
+  await expect(page.getByRole("link", { name: /Me at the zoo/ })).toBeVisible();
+  await page.getByLabel("Search your library").fill("nothing like it");
+  await expect(page.getByRole("heading", { name: "No matches" })).toBeVisible();
+  await page.getByLabel("Search your library").fill("JAWED");
+  await page.getByRole("button", { name: "Save Me at the zoo" }).click();
+  await expect(page.getByRole("heading", { name: "Nothing saved yet" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "All videos" }).click();
+  await page.getByRole("button", { name: "Delete Me at the zoo" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete video" }).click();
+  await expect(page.getByRole("heading", { name: "No videos yet" })).toBeVisible();
+});
+
+test("bad links and failed jobs are explained", async ({ page }) => {
+  await register(page);
+  await page.goto("/submit");
+  await page.getByLabel("YouTube link").fill("https://vimeo.com/1");
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByText("That isn’t a link to a YouTube video.")).toBeVisible();
+
+  await page.getByLabel("YouTube link").fill("https://youtu.be/NODOWNLOAD1");
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByRole("heading", { name: "This video couldn’t be processed" })).toBeVisible({ timeout: 25_000 });
+  await expect(page.getByText("Could not download this video.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+
+  await page.goto("/submit");
+  await page.getByLabel("YouTube link").fill("https://youtu.be/LLMFAILURE1");
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByRole("heading", { name: "Only part of this finished" })).toBeVisible({ timeout: 25_000 });
+  await page.getByRole("link", { name: "Open study page" }).click();
+  await expect(page.getByText("they have really long trunks")).toBeVisible();
+
+  await page.goto("/videos/00000000-0000-0000-0000-000000000000");
+  await expect(page.getByRole("heading", { name: "This video isn’t available" })).toBeVisible();
+});
+
+test("one user can't open another user's video", async ({ page, browser }) => {
+  await register(page);
+  await study(page, { summary: false, quiz: false });
+  const other = await (await browser.newContext()).newPage();
+  await register(other);
+  await other.goto(page.url());
+  await expect(other.getByRole("heading", { name: "This video isn’t available" })).toBeVisible();
+  await other.context().close();
+});
+
+test("settings: profile, theme and logging out everywhere", async ({ page, browser }) => {
+  const email = await register(page);
+  const other = await (await browser.newContext()).newPage();
+  await other.goto("/login");
+  await other.getByLabel("Email").fill(email);
+  await other.getByLabel("Password").fill(PASSWORD);
+  await other.getByRole("button", { name: "Log in" }).click();
+  await other.waitForURL(/dashboard/);
+
+  await page.goto("/settings");
+  await expect(page.getByRole("definition").filter({ hasText: email })).toBeVisible();
+  await page.getByRole("radio", { name: "Dark" }).check();
+  await page.reload();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.getByRole("button", { name: "Log out everywhere" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Log out everywhere" }).click();
+  await expect(page).toHaveURL(/\/login/);
+  await other.reload();
+  await expect(other).toHaveURL(/\/login/);
+  await other.context().close();
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`pages pass accessibility checks and fit the screen, ${theme} @mobile`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    const check = async (name: string) => {
+      // YouTube's own iframe isn't ours to fix.
+      const { violations } = await new AxeBuilder({ page }).exclude("iframe").analyze();
+      expect.soft(violations.map((v) => `${name}: ${v.id} ${v.nodes.map((x) => x.target).join(" ")}`)).toEqual([]);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect.soft(overflow, `${name} scrolls sideways`).toBeLessThanOrEqual(0);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${test.info().project.name}-${theme}-${name}.png` });
+    };
+    await page.goto("/");
+    await check("landing");
+    await page.goto("/login");
+    await check("login");
+    await register(page);
+    await expect(page.getByRole("heading", { name: "No videos yet" })).toBeVisible();
+    await check("dashboard-empty");
+    await page.goto("/submit");
+    await check("submit");
+    await study(page);
+    await check("workspace");
+    for (const tab of ["Summary", "Quiz", "Chat"]) {
+      await page.getByRole("tab", { name: tab }).click();
+      await check(`workspace-${tab.toLowerCase()}`);
+    }
+    for (const [path, heading] of [["dashboard", "Recent videos"], ["library", "Nothing saved yet"], ["quizzes", "Quizzes"], ["settings", "Profile"]]) {
+      await page.goto(`/${path}`);
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await check(path);
+    }
+  });
+}
+
+test("keyboard: skip link and tabs work without a mouse", async ({ page }) => {
+  await register(page);
+  await page.goto("/library");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#main")).toBeFocused();
+  await expect(nav(page).getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("tab", { name: "Saved" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "All videos" })).toHaveAttribute("aria-selected", "true");
+});
