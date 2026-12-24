@@ -1,15 +1,23 @@
+import math
+import re
 import time
+import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from langchain_core.embeddings import Embeddings
+from langchain_core.messages import AIMessageChunk
 
 from core import config
+from core.chat_with_video import VideoChat
 from core.transcriber import Segment
+from core.transcript_index import TranscriptIndex
 
 # Never let a test talk to a real API or database with real credentials.
 SETTINGS_ENV_VARS = [
     "MISTRAL_API_KEY", "MISTRAL_MODEL", "WHISPER_MODEL", "FFMPEG_PATH",
-    "DOWNLOAD_DIR", "MAX_VIDEO_DURATION_MINUTES", "CHUNK_LENGTH_MINUTES",
+    "EMBEDDING_MODEL", "VECTOR_DB_DIR", "DOWNLOAD_DIR", "MAX_VIDEO_DURATION_MINUTES", "CHUNK_LENGTH_MINUTES",
     "MAX_LLM_INPUT_CHARS", "MAX_MCQ_INPUT_CHARS", "SUBPROCESS_TIMEOUT_SECONDS",
     "LOG_LEVEL", "MEDIA_WORKERS", "LLM_WORKERS", "MAX_PENDING_JOBS",
     "MAX_ACTIVE_JOBS_PER_USER", "DATABASE_URL", "APP_ENV", "JWT_SECRET_KEY",
@@ -64,6 +72,36 @@ Correct Answer: C
 """
 
 
+class WordEmbeddings(Embeddings):
+    """Bag-of-words vectors: texts sharing words are similar. No model download."""
+
+    def embed_documents(self, texts):
+        return [self.embed_query(t) for t in texts]
+
+    def embed_query(self, text):
+        vector = [0.0] * 512
+        for word in re.findall(r"\w+", text.lower()):
+            vector[zlib.crc32(word.encode()) % 512] += 1.0
+        norm = math.sqrt(sum(x * x for x in vector))
+        return [x / norm for x in vector] if norm else [1.0] + vector[1:]
+
+
+class FakeLLM:
+    """Replays ``reply`` in small pieces and records the prompts it was given."""
+
+    def __init__(self):
+        self.reply = "The video says hello world. [1]"
+        self.error = None
+        self.prompts = []
+
+    def stream(self, messages):
+        self.prompts.append(messages)
+        for i in range(0, len(self.reply), 3):
+            yield AIMessageChunk(content=self.reply[i:i + 3])
+        if self.error:
+            raise self.error
+
+
 class FakeServices:
     """Stand-in for DefaultAIServices: no network, FFmpeg, Whisper or Mistral."""
 
@@ -73,6 +111,8 @@ class FakeServices:
     def __init__(self):
         import threading
         self.calls = []
+        self.llm = FakeLLM()
+        self.video_chat = VideoChat(TranscriptIndex(WordEmbeddings(), f"fake-{uuid.uuid4()}"), lambda: self.llm)
         self.gate = threading.Event()
         self.gate.set()             # open by default; close it to hold jobs in "running"
         self.fail_transcribe = None
