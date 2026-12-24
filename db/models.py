@@ -307,6 +307,11 @@ class ChatMessage(UUIDPrimaryKey, CreatedAt, Base):
     session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), nullable=False)
     role: Mapped[ChatRole] = mapped_column(_enum(ChatRole, "chat_role"), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    # Answers only. No foreign key: this just says which transcript the citations'
+    # chunk numbers refer to, and the message outlives that transcript.
+    transcript_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    citations: Mapped[list[dict] | None] = mapped_column(JSON)
+    grounding: Mapped[str | None] = mapped_column(String(16))  # grounded | unverified | not_found
 
     session: Mapped[ChatSession] = relationship(back_populates="messages")
 
