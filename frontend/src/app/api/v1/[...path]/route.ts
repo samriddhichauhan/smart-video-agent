@@ -34,6 +34,7 @@ async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path
         ...(hasBody ? { "content-type": "application/json" } : {}),
       },
       body,
+      signal: request.signal, // stop the backend when the reader leaves
     });
   const renew = async () => {
     renewed = refresh ? await refreshSession(refresh, userAgent(request)) : null;
@@ -51,10 +52,13 @@ async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path
     }
     if (res.status === 401) return signedOut();
 
-    const response = new NextResponse(res.status === 204 ? null : await res.arrayBuffer(), {
+    // Chat answers are passed on as they are written; everything else is sent whole.
+    const streaming = res.headers.get("content-type")?.startsWith("text/event-stream");
+    const response = new NextResponse(res.status === 204 ? null : streaming ? res.body : await res.arrayBuffer(), {
       status: res.status,
       headers: {
-        "cache-control": "no-store",
+        // no-transform keeps compression from holding back a stream.
+        "cache-control": streaming ? "no-store, no-transform" : "no-store",
         ...(res.status === 204 ? {} : { "content-type": res.headers.get("content-type") ?? "application/json" }),
       },
     });

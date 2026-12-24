@@ -41,6 +41,10 @@ export function Workspace({ id }: { id: string }) {
     player.current?.seek(segment.start_seconds);
     setActivePosition(segment.position);
   }, []);
+  const seekTo = (seconds: number) => {
+    player.current?.seek(seconds);
+    if (segments) setActivePosition(segments[segmentAt(segments, seconds)]?.position ?? -1);
+  };
   // Runs several times a second; React skips the render while the line is unchanged.
   const onTime = (seconds: number) => {
     if (seconds > 0 && segments) setActivePosition(segments[segmentAt(segments, seconds)]?.position ?? -1);
@@ -117,7 +121,7 @@ export function Workspace({ id }: { id: string }) {
               onRetry={() => { quizzes.refetch(); if (quizId) quiz.refetch(); }} videoId={id} transcriptId={transcriptId}
             />
           </TabsContent>
-          <TabsContent value="chat" keepMounted className="text-base"><ChatPanel videoId={id} /></TabsContent>
+          <TabsContent value="chat" keepMounted className="text-base"><ChatPanel videoId={id} transcriptId={transcriptId} onSeek={seekTo} /></TabsContent>
         </Tabs>
       </div>
     </div>

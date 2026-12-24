@@ -78,9 +78,12 @@ export interface AttemptResult extends Attempt {
 }
 export interface SavedVideo { id: string; video_id: string; note: string | null; created_at: string; video: Video }
 export interface ChatSession { id: string; video_id: string; title: string | null; updated_at: string }
+export interface Citation { n: number; start_seconds: number | null; quote: string }
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  citations: Citation[] | null;
+  grounding: "grounded" | "unverified" | "not_found" | null;
   created_at: string;
 }
