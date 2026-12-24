@@ -1,5 +1,6 @@
 """Real FastAPI app for browser tests: real auth, database and job queue on a fresh
-SQLite file. Only the slow, paid parts (yt-dlp, Whisper, Mistral) are replaced."""
+SQLite file. Only the slow, paid parts (yt-dlp, Whisper, the embedding model, Mistral)
+are replaced. Chat runs the real retrieval, streaming and grounding code."""
 
 import os
 import sys
@@ -8,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DB = ROOT / "frontend" / ".e2e" / "e2e.db"
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 DB.parent.mkdir(exist_ok=True)
 for suffix in ("", "-wal", "-shm"):
     Path(f"{DB}{suffix}").unlink(missing_ok=True)
@@ -17,12 +18,17 @@ os.environ.update(
     MAX_PENDING_JOBS="100", JWT_SECRET_KEY="browser-tests-only-secret-key-1234567890",
 )
 
+import httpx  # noqa: E402
 import uvicorn  # noqa: E402
+from conftest import WordEmbeddings  # noqa: E402
+from langchain_core.messages import AIMessageChunk  # noqa: E402
 
 from api.main import create_app  # noqa: E402
 from api.services import VideoTranscription  # noqa: E402
+from core.chat_with_video import VideoChat  # noqa: E402
 from core.exceptions import AudioProcessingError, LLMError  # noqa: E402
 from core.transcriber import Segment  # noqa: E402
+from core.transcript_index import TranscriptIndex  # noqa: E402
 from db import models  # noqa: E402,F401
 from db.base import Base  # noqa: E402
 from db.session import build_engine  # noqa: E402
@@ -35,9 +41,28 @@ QUIZ = "\n\n".join(
 )
 
 
+class StubLLM:
+    def stream(self, messages):
+        question = messages[-1].content.lower()
+        if "limit" in question:
+            raise httpx.HTTPStatusError("429", request=httpx.Request("POST", "https://x"), response=httpx.Response(429))
+        if "france" in question:
+            reply = "NO_ANSWER"
+        elif "wrong" in question:
+            reply = "The elephants were filmed in 1931 by a famous director. [1]"
+        elif "more" in question:
+            reply = f"Follow-up after {len(messages) - 2} earlier messages. The cool thing is they have really long trunks. [1]"
+        else:
+            reply = "These guys have **really long trunks**. [1]"
+        for word in reply.split(" "):
+            time.sleep(0.4 if "slowly" in question else 0.05)
+            yield AIMessageChunk(content=word + " ")
+
+
 class StubServices:
     whisper_model = "stub"
     llm_model = "stub"
+    video_chat = VideoChat(TranscriptIndex(WordEmbeddings(), "stub"), StubLLM)
 
     def transcribe_video(self, url, translate=False, report=lambda _: None):
         report("downloading")

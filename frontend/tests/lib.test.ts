@@ -3,6 +3,7 @@ import { fileName, quizText, toSrt, toVtt, transcriptText } from "@/lib/export";
 import { safeNext, subtitleTime, timecode } from "@/lib/format";
 import { segmentAt, splitMatches } from "@/lib/search";
 import { createRefresher } from "@/lib/server/refresher";
+import { hideCitations, linkCitations, readEvents } from "@/lib/sse";
 import type { TokenResponse } from "@/lib/types";
 import { youtubeId } from "@/lib/youtube";
 
@@ -82,5 +83,21 @@ describe("token refresh", () => {
     const refresher = createRefresher();
     await expect(refresher("old", async () => { throw new Error("down"); })).rejects.toThrow("down");
     await expect(refresher("old", async () => tokens)).resolves.toBe(tokens);
+  });
+});
+
+describe("chat stream", () => {
+  it("reads events split anywhere, even inside a character", async () => {
+    const bytes = new TextEncoder().encode('event: token\ndata: {"text":"हाँ\\n\\nyes"}\n\nevent: done\ndata: {"ok":1}\n\n');
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { for (const b of bytes) c.enqueue(new Uint8Array([b])); c.close(); },
+    });
+    const events = [];
+    for await (const e of readEvents(body)) events.push(e);
+    expect(events).toEqual([{ event: "token", data: { text: "हाँ\n\nyes" } }, { event: "done", data: { ok: 1 } }]);
+  });
+  it("links known citations and drops the rest", () => {
+    expect(linkCitations("A [1][2]. B [9].", [1, 2])).toBe("A [1](#cite-1) [2](#cite-2). B.");
+    expect(hideCitations("A [1][2].")).toBe("A.");
   });
 });

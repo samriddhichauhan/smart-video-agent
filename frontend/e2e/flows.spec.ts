@@ -104,7 +104,7 @@ test("the proxy hides token endpoints and rejects other origins", async ({ page 
   expect((await page.request.post("/api/session/logout", { data: {}, headers: evil })).status()).toBe(403);
 });
 
-test("workspace: transcript search, summary, export and chat @mobile", async ({ page }) => {
+test("workspace: transcript search, summary and export @mobile", async ({ page }) => {
   await register(page);
   await study(page);
 
@@ -131,15 +131,60 @@ test("workspace: transcript search, summary, export and chat @mobile", async ({ 
   const file = await waiting;
   expect(file.suggestedFilename()).toBe("Me-at-the-zoo-subtitles.srt");
   expect(await readFile(await file.path(), "utf8")).toContain("00:00:04,000 --> 00:00:08,000\nThe cool thing");
+});
 
+test("chat: streamed answer, timestamp jump, follow-up, not found, history @mobile", async ({ page }) => {
+  await register(page);
+  await study(page, { summary: false, quiz: false });
   await page.getByRole("tab", { name: "Chat" }).click();
-  await expect(page.getByText("AI answers aren’t available yet.")).toBeVisible();
-  await page.getByLabel("Your question").fill("Why trunks?");
-  await page.getByRole("button", { name: "Save question" }).click();
-  await expect(page.getByRole("log")).toContainText("Why trunks?");
+  const log = page.getByRole("log");
+  const ask = async (question: string) => {
+    await page.getByLabel("Your question").fill(question);
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+  };
+
+  await ask("What do these guys have, slowly?");
+  await expect(log).toContainText("These guys");
+  await expect(page.getByRole("button", { name: "Stop answering" })).toBeVisible(); // text shows before it's done
+  await expect(log.locator("strong")).toHaveText("really long trunks");
+  const jump = log.getByRole("button", { name: /Play from 0:04: The cool thing/ }).first();
+  await expect(jump).toBeVisible();
+  await expect(log).not.toContainText("[1]");
+  await jump.click();
+  await page.getByRole("tab", { name: "Transcript" }).click();
+  await expect(page.getByRole("button", { name: /Play from 0:04/ })).toHaveAttribute("aria-current", "true");
+  await page.getByRole("tab", { name: "Chat" }).click();
+
+  await ask("Tell me more");
+  await expect(log).toContainText("Follow-up after 2 earlier messages");
+  await ask("What is the capital of France, these guys?");
+  await expect(log).toContainText("I couldn’t find an answer to that in this video.");
+  await ask("Say something wrong about elephants");
+  await expect(log).toContainText("couldn’t be matched to the transcript");
+
+  await ask("Is there a limit on elephants?");
+  await expect(page.getByRole("alert").filter({ hasText: "request limit" })).toBeVisible();
+  await expect(page.getByLabel("Your question")).toHaveValue("Is there a limit on elephants?");
+
   await page.reload();
   await page.getByRole("tab", { name: "Chat" }).click();
-  await expect(page.getByRole("log")).toContainText("Why trunks?");
+  await expect(log.getByRole("listitem")).toHaveCount(8);
+  await expect(jump).toBeVisible();
+  await page.getByRole("button", { name: "Clear chat" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Clear chat" }).click();
+  await expect(page.getByRole("heading", { name: "Ask about this video" })).toBeVisible();
+});
+
+test("chat: stopping an answer gives the question back", async ({ page }) => {
+  await register(page);
+  await study(page, { summary: false, quiz: false });
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await page.getByLabel("Your question").fill("What do these guys have, slowly?");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("log")).toContainText("These guys");
+  await page.getByRole("button", { name: "Stop answering" }).click();
+  await expect(page.getByLabel("Your question")).toHaveValue("What do these guys have, slowly?");
+  await expect(page.getByRole("tabpanel", { name: "Chat" }).getByRole("alert")).toHaveCount(0);
 });
 
 test("summary and quiz can be created later, and the quiz is scored", async ({ page }) => {
@@ -275,6 +320,14 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("tab", { name: tab }).click();
       await check(`workspace-${tab.toLowerCase()}`);
     }
+    await page.getByLabel("Your question").fill("Say something wrong about elephants");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByText("couldn’t be matched")).toBeVisible();
+    await page.getByLabel("Your question").fill("What do these guys have?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByRole("log").locator("strong")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Clear chat" })).toBeEnabled();
+    await check("workspace-chat-answer");
     for (const [path, heading] of [["dashboard", "Recent videos"], ["library", "Nothing saved yet"], ["quizzes", "Quizzes"], ["settings", "Profile"]]) {
       await page.goto(`/${path}`);
       await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
