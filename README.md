@@ -22,6 +22,7 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 | REST API with background jobs + OpenAPI docs | `api/` |
 | Multi-user accounts (JWT access + refresh tokens) | `api/auth_service.py`, `api/security.py` |
 | PostgreSQL storage + Alembic migrations | `db/`, `alembic/` |
+| Next.js web app: study workspace, quizzes, library | `frontend/` |
 
 ---
 
@@ -147,10 +148,19 @@ After changing models in `db/models.py`, create a migration with
 
 ## Usage
 
-### Web app
+### Streamlit app
 ```bash
 streamlit run app.py
 ```
+
+### Next.js web app
+Needs Node.js 20.9+ and the REST API below running on port 8000.
+```bash
+cd frontend
+npm install
+npm run dev        # http://localhost:3000
+```
+See [frontend/README.md](frontend/README.md) for how it connects and how to test it.
 
 ### REST API
 ```bash
@@ -238,5 +248,4 @@ to an **empty, throwaway** database: tables are dropped between tests.
 - External job queue (Redis, Celery) for multi-process API deployments
 - Rate limiting and account lockout on login
 - AI replies in chat sessions (storage exists; generation pending RAG)
-- Timestamped transcript and translation in the web UI
 - PDF export
