@@ -51,9 +51,12 @@ class Settings:
     mistral_model: str = "mistral-small-latest"
     whisper_model: str = "small"
 
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
     # --- Paths ---
     ffmpeg_path: str | None = None
     download_dir: str = "downloads"
+    vector_db_dir: str = "vector_store"
 
     # --- Processing limits ---
     max_video_duration_minutes: int = 60
@@ -134,8 +137,10 @@ def load_settings() -> Settings:
         mistral_api_key=os.getenv("MISTRAL_API_KEY") or None,
         mistral_model=_get_str("MISTRAL_MODEL", "mistral-small-latest"),
         whisper_model=_get_str("WHISPER_MODEL", "small"),
+        embedding_model=_get_str("EMBEDDING_MODEL", Settings.embedding_model),
         ffmpeg_path=_resolve_ffmpeg(),
         download_dir=_get_str("DOWNLOAD_DIR", "downloads"),
+        vector_db_dir=_get_str("VECTOR_DB_DIR", "vector_store"),
         max_video_duration_minutes=_get_int("MAX_VIDEO_DURATION_MINUTES", 60),
         chunk_length_minutes=_get_int("CHUNK_LENGTH_MINUTES", 10),
         max_llm_input_chars=_get_int("MAX_LLM_INPUT_CHARS", 120_000),

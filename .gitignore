@@ -39,3 +39,6 @@ test_mistral.py
 Thumbs.db
 .vscode/
 .idea/
+
+# --- Vector store (chat) ---
+vector_store/

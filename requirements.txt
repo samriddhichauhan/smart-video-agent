@@ -46,9 +46,8 @@ langchain-mistralai
 mistralai
 
 # ---------- RAG Pipeline ----------
-chromadb==0.5.5
-sentence-transformers
-langchain-huggingface
+chromadb>=1.5,<2
+sentence-transformers>=5
 
 # ---------- Embeddings / Transformers ----------
 transformers
