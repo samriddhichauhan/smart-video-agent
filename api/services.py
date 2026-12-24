@@ -8,11 +8,15 @@ through dependency injection, which lets tests swap in fakes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Protocol
+from threading import Lock
+from typing import TYPE_CHECKING, Callable, Protocol
 
 from core.config import get_settings
 from core.exceptions import ConfigurationError
 from core.transcriber import Segment
+
+if TYPE_CHECKING:
+    from core.chat_with_video import VideoChat
 
 StageReporter = Callable[[str], None]
 
@@ -33,6 +37,8 @@ class AIServices(Protocol):
     whisper_model: str
     llm_model: str
 
+    @property
+    def video_chat(self) -> "VideoChat": ...
     def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> VideoTranscription: ...
     def summarize(self, text: str) -> str: ...
     def generate_quiz(self, text: str) -> str: ...
@@ -41,6 +47,20 @@ class AIServices(Protocol):
 
 class DefaultAIServices:
     """Production implementation backed by the project's core modules."""
+
+    def __init__(self) -> None:
+        self._video_chat: VideoChat | None = None
+        self._lock = Lock()
+
+    @property
+    def video_chat(self) -> "VideoChat":
+        # Built on first use, so the API starts without opening the vector store.
+        with self._lock:
+            if self._video_chat is None:
+                from core.chat_with_video import build_video_chat
+
+                self._video_chat = build_video_chat()
+            return self._video_chat
 
     @property
     def whisper_model(self) -> str:

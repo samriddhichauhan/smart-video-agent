@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api import repository
-from api.dependencies import CurrentUser, get_current_user, get_db
+from api.dependencies import CurrentUser, get_ai_services, get_current_user, get_db
 from api.errors import ConflictError, InvalidAttemptError
 from api.schemas import (
     AttemptQuestionResult,
@@ -32,7 +32,11 @@ from api.schemas import (
     VideoDetail,
     VideoOut,
 )
+from api.services import AIServices
+from core.logging_config import get_logger
 from db.models import Quiz, QuizAttempt, SavedVideo, Summary, Video
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["library"])
 
@@ -59,9 +63,16 @@ def get_video(video_id: str, current: CurrentUser = Depends(get_current_user), d
 
 @router.delete("/library/videos/{video_id}", status_code=status.HTTP_204_NO_CONTENT, responses=_R,
                summary="Delete a video with its transcripts, summaries, quizzes and chats")
-def delete_video(video_id: str, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    db.delete(repository.get_video(db, current.id, video_id))
+def delete_video(video_id: str, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db),
+                 services: AIServices = Depends(get_ai_services)):
+    video = repository.get_video(db, current.id, video_id)
+    db.delete(video)
     db.commit()
+    try:
+        services.video_chat.index.delete_video(current.id, video.id)
+    except Exception:
+        # Already unreachable: chat checks the video in the database first.
+        logger.exception("Could not remove search data of deleted video %s", video.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -10,8 +10,21 @@ from sqlalchemy.orm import Session
 from api.jobs import JobContext, WorkFn
 from api.repository import get_or_create_video
 from api.services import AIServices, VideoTranscription
+from core.logging_config import get_logger
 from core.mcq_parser import parse_mcq_text
 from db.models import Quiz, QuizQuestion, Summary, Transcript, TranscriptSegment
+
+
+logger = get_logger(__name__)
+
+
+def index_for_chat(services: AIServices, user_id, transcript: Transcript, result: VideoTranscription) -> None:
+    """Index now so the first question is fast. If it fails, chat indexes on demand."""
+    try:
+        services.video_chat.index_transcript(
+            user_id, transcript.id, transcript.video_id, result.segments, result.text)
+    except Exception:
+        logger.exception("Could not index transcript %s for chat", transcript.id)
 
 
 # ---------------------------------------------------------------- persistence helpers
@@ -74,6 +87,7 @@ def transcription_work(services: AIServices, url: str, youtube_id: str, translat
         with ctx.session() as db:
             t = save_transcription(db, ctx.user_id, youtube_id, url, result, translate, services.whisper_model)
             ctx.link(db, video_id=t.video_id, transcript_id=t.id)
+        index_for_chat(services, ctx.user_id, t, result)
     return work
 
 
@@ -91,6 +105,7 @@ def video_pipeline_work(
             t = save_transcription(db, ctx.user_id, youtube_id, url, result, translate, services.whisper_model)
             ctx.link(db, video_id=t.video_id, transcript_id=t.id)
             video_id, transcript_id, title = t.video_id, t.id, t.video.title
+        index_for_chat(services, ctx.user_id, t, result)
 
         if summarize:
             ctx.set_stage("summarizing")

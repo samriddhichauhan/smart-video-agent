@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -349,10 +349,25 @@ class ChatMessageCreate(StrictModel):
     content: str = Field(..., min_length=1, max_length=4000)
 
 
+class ChatAsk(StrictModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    transcript_id: uuid.UUID | None = Field(
+        None, description="One of the video's transcripts. Defaults to the newest.")
+
+
+class CitationOut(BaseModel):
+    n: int = Field(description="The number used in the answer text, e.g. [2]")
+    start_seconds: float | None = Field(description="Where to jump to; null if the transcript has no timestamps")
+    quote: str
+
+
 class ChatMessageOut(ORMModel):
     id: uuid.UUID
     role: ChatRole
     content: str
+    citations: list[CitationOut] | None = None
+    grounding: Literal["grounded", "unverified", "not_found"] | None = Field(
+        None, description="Answers only: whether the text matched the transcript, or no answer was found")
     created_at: datetime
 
 
