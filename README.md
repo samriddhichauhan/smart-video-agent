@@ -22,6 +22,7 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 | REST API with background jobs + OpenAPI docs | `api/` |
 | Multi-user accounts (JWT access + refresh tokens) | `api/auth_service.py`, `api/security.py` |
 | PostgreSQL storage + Alembic migrations | `db/`, `alembic/` |
+| Chat with Video: grounded answers with timestamp citations | `core/chat_with_video.py`, `core/transcript_index.py`, `core/grounding.py` |
 | Next.js web app: study workspace, quizzes, library | `frontend/` |
 
 ---
@@ -125,6 +126,8 @@ After changing models in `db/models.py`, create a migration with
 |---|---|---|
 | `MISTRAL_API_KEY` | — | Required for summary and quiz |
 | `MISTRAL_MODEL` | `mistral-small-latest` | Mistral chat model |
+| `EMBEDDING_MODEL` | `…/paraphrase-multilingual-MiniLM-L12-v2` | Local sentence-transformers model for chat search |
+| `VECTOR_DB_DIR` | `vector_store` | Where ChromaDB stores transcript vectors |
 | `WHISPER_MODEL` | `small` | `tiny` / `base` / `small` / `medium` / `large` |
 | `FFMPEG_PATH` | auto (PATH) | Full path to `ffmpeg` executable |
 | `DOWNLOAD_DIR` | `downloads` | Where audio and chunks are stored |
@@ -195,7 +198,8 @@ user's resource returns `404`, exactly like one that doesn't exist.
 | POST/GET | `/api/v1/library/quizzes/{id}/attempts` | Submit answers, see scores |
 | GET/POST/DELETE | `/api/v1/library/saved-videos[/{id}]` | Bookmarked videos |
 | POST/GET/DELETE | `/api/v1/chat/sessions[/{id}]` | Chat sessions per video |
-| GET/POST | `/api/v1/chat/sessions/{id}/messages` | Chat messages |
+| GET/POST | `/api/v1/chat/sessions/{id}/messages` | Chat history; add a note |
+| POST | `/api/v1/chat/sessions/{id}/ask` | Ask about the video; streams the answer (SSE) |
 
 ```bash
 curl -X POST localhost:8000/api/v1/auth/register -H "content-type: application/json" \
@@ -218,6 +222,33 @@ python translator.py "https://youtu.be/<id>"   # Hindi → English → translate
 python -m core.summarizer                      # summarize transcript_test.txt → summary.txt
 python test.py                                 # manual end-to-end smoke test (network)
 ```
+
+---
+
+## Chat with Video
+1. **Index.** After transcription, whole segments are grouped into ~320-character chunks that overlap by one
+   segment and keep their start/end times. They're embedded locally and stored in ChromaDB. Older transcripts are
+   indexed on their first question.
+2. **Retrieve.** The question finds the closest chunks. Follow-ups also search with the previous question and reuse
+   what the last answer cited, so every question costs at most one Mistral call. Questions like "what is this about?"
+   sample the whole video. If nothing is related, the model isn't called.
+3. **Answer.** Mistral may use only those excerpts, must cite them, and must decline if they don't hold the answer.
+4. **Check.** Every sentence has to be close in meaning to the transcript, and every number has to appear in it.
+   Otherwise the answer is marked "couldn't be matched to the transcript". This catches invented topics and figures,
+   not every error: a sentence that flips a meaning ("does" / "does not") can pass. Numbers are only checked for
+   transcripts in Latin script.
+
+**Access control.** `/ask` first loads the chat, video and transcript through owner-scoped queries (404 otherwise);
+then every vector query also filters by user id. Deleting a video deletes its vectors.
+
+ChromaDB runs inside the API process, so keep to one API process.
+
+```bash
+python -m evals.run              # retrieval quality + hallucination checks (local, free)
+python -m evals.run --answers --pause 31   # also real Mistral answers, paced for 2 requests/minute
+```
+`tests/test_retrieval_eval.py` fails if quality drops. It's skipped until the embedding model is downloaded
+(`RUN_EVALS=1` downloads it). The dataset is small and hand-written: it catches regressions, it doesn't prove quality.
 
 ---
 
@@ -244,8 +275,6 @@ to an **empty, throwaway** database: tables are dropped between tests.
 - Downloaded files are named by video id, never by the video title.
 
 ## Roadmap
-- Chat with the video (RAG). `core/chat_with_video.py` is a placeholder.
 - External job queue (Redis, Celery) for multi-process API deployments
 - Rate limiting and account lockout on login
-- AI replies in chat sessions (storage exists; generation pending RAG)
 - PDF export

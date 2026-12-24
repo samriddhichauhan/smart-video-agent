@@ -20,6 +20,7 @@ The browser never calls FastAPI or sees a token.
 - `src/app/api/v1/[...path]` forwards requests with the access token and refreshes it when it expires.
   Refresh tokens are single-use, so simultaneous requests share one refresh (`src/lib/server/refresher.ts`).
   That sharing is in memory: run **one** Next.js process, or move it to a shared store first.
+- Chat answers are server-sent events, passed through as they arrive (`src/lib/sse.ts`).
 - State-changing requests from other origins are rejected.
 - `src/proxy.ts` redirects signed-out visitors. The API does the real authorization.
 
@@ -34,8 +35,7 @@ The browser never calls FastAPI or sees a token.
 
 ## Not there yet
 
-The API stores chat messages but doesn't answer them, and it can't edit a profile. The chat tab says so,
-and the profile is read-only.
+The API can't edit a profile, so the profile is read-only.
 
 ## Test
 
@@ -45,6 +45,6 @@ npx playwright install chromium      # once; or set PLAYWRIGHT_CHANNEL=msedge
 npm run build && npm run test:e2e
 ```
 
-Browser tests run the real FastAPI app on a fresh SQLite file, with only the download, Whisper and Mistral
-replaced (`e2e/backend.py`). They need the backend's Python packages; set `PYTHON` to choose the interpreter.
+Browser tests run the real FastAPI app on a fresh SQLite file, with only the download, Whisper, the embedding
+model and Mistral replaced (`e2e/backend.py`). They need the backend's Python packages; set `PYTHON` to choose the interpreter.
 The study page also loads YouTube's player, so they need internet access.
