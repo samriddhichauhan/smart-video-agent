@@ -8,7 +8,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from core.config import get_settings
 from core.exceptions import LLMError, ProcessingLimitError, VideoAssistantError
-from core.llm import get_llm, require_text
+from core.llm import get_llm, llm_error, require_text
 from core.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -35,6 +35,16 @@ COMBINE_PROMPT = ChatPromptTemplate.from_messages([
     ("human", "{summary_text}"),
 ])
 
+SIZED_COMBINE_PROMPT = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You are an expert summarizer. Combine all chunk summaries into one summary of about {target_words} words. "
+        "The length matters: stay within 15% of it. Cover the most important ideas first and leave out minor "
+        "ones if space is short. Use short Markdown headings and bullet points only if they fit the length.",
+    ),
+    ("human", "{summary_text}"),
+])
+
 
 def split_transcript(transcript: str) -> list[str]:
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
@@ -49,20 +59,24 @@ def summarize_chunks(chunks: list[str]) -> list[str]:
         try:
             summaries.append(chain.invoke({"chunk": chunk}))
         except Exception as exc:
-            raise LLMError(f"Summarizing chunk {i} failed.") from exc
+            raise llm_error(exc, f"Summarizing chunk {i} failed.") from exc
     return summaries
 
 
-def combine_summaries(chunk_summaries: list[str]) -> str:
-    chain = COMBINE_PROMPT | get_llm() | StrOutputParser()
+def combine_summaries(chunk_summaries: list[str], target_words: int | None = None) -> str:
+    prompt = SIZED_COMBINE_PROMPT.partial(target_words=str(target_words)) if target_words else COMBINE_PROMPT
+    chain = prompt | get_llm() | StrOutputParser()
     try:
         return chain.invoke({"summary_text": "\n\n".join(chunk_summaries)})
     except Exception as exc:
-        raise LLMError("Combining the chunk summaries failed.") from exc
+        raise llm_error(exc, "Combining the chunk summaries failed.") from exc
 
 
-def summarize_transcript(transcript: str) -> str:
-    """Split, summarize each chunk, and combine into a final summary."""
+def summarize_transcript(transcript: str, target_words: int | None = None) -> str:
+    """Split, summarize each chunk, and combine into a final summary.
+
+    Without ``target_words`` the summary has the standard four sections and no set length.
+    """
     require_text(transcript)
     limit = get_settings().max_llm_input_chars
     if len(transcript) > limit:
@@ -73,7 +87,7 @@ def summarize_transcript(transcript: str) -> str:
     chunks = split_transcript(transcript)
     logger.info("Created %d chunk(s) for summarization", len(chunks))
     try:
-        return combine_summaries(summarize_chunks(chunks))
+        return combine_summaries(summarize_chunks(chunks), target_words)
     except VideoAssistantError:
         raise
     except Exception as exc:

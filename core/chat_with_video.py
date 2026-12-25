@@ -18,6 +18,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from core.exceptions import LLMError, VideoAssistantError
 from core.grounding import CITATION_RE, is_grounded, plain, similarities
+from core.llm import llm_error
 from core.logging_config import get_logger
 from core.transcriber import Segment
 from core.transcript_index import Hit, TranscriptIndex, chunk_segments
@@ -114,14 +115,6 @@ def _shared_words(claim: str, line: str) -> float:
     return 2 * len(a & b) / (len(a) + len(b)) if a and b else 0.0
 
 
-def _llm_error(exc: Exception) -> LLMError:
-    status = getattr(getattr(exc, "response", None), "status_code", None)
-    logger.warning("Chat model call failed: %s (HTTP status %s)", type(exc).__name__, status)
-    if status == 429:
-        return LLMError("The AI service is at its request limit. Wait a minute and ask again.")
-    return LLMError("The AI service didn’t answer. Try again in a moment.")
-
-
 class VideoChat:
     def __init__(self, index: TranscriptIndex, llm_factory: Callable[[], Any]):
         self.index = index
@@ -189,7 +182,7 @@ class VideoChat:
         except VideoAssistantError:
             raise
         except Exception as exc:
-            raise _llm_error(exc) from exc
+            raise llm_error(exc, "The AI service didn’t answer. Try again in a moment.") from exc
         yield self._finish(raw, excerpts, segments)
 
     @staticmethod
