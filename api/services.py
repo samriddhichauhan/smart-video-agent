@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Callable, Protocol
 
 from core.config import get_settings
 from core.exceptions import ConfigurationError
+from core.study_guide import StudyGuideContent
 from core.transcriber import Segment
 
 if TYPE_CHECKING:
@@ -40,8 +41,9 @@ class AIServices(Protocol):
     @property
     def video_chat(self) -> "VideoChat": ...
     def transcribe_video(self, url: str, translate: bool = False, report: StageReporter = _noop) -> VideoTranscription: ...
-    def summarize(self, text: str) -> str: ...
-    def generate_quiz(self, text: str) -> str: ...
+    def summarize(self, text: str, target_words: int | None = None) -> str: ...
+    def generate_quiz(self, text: str, difficulty: str = "medium") -> str: ...
+    def generate_study_guide(self, segments: list[Segment], text: str) -> StudyGuideContent: ...
     def readiness_checks(self) -> dict[str, bool]: ...
 
 
@@ -81,15 +83,20 @@ class DefaultAIServices:
         result = transcribe_chunks_detailed(chunks, translate=translate)
         return VideoTranscription(result.text, result.segments, result.language, metadata)
 
-    def summarize(self, text: str) -> str:
+    def summarize(self, text: str, target_words: int | None = None) -> str:
         from core.summarizer import summarize_transcript
 
-        return summarize_transcript(text)
+        return summarize_transcript(text, target_words)
 
-    def generate_quiz(self, text: str) -> str:
+    def generate_quiz(self, text: str, difficulty: str = "medium") -> str:
         from core.mcq_generator import generate_mcqs
 
-        return generate_mcqs(text)
+        return generate_mcqs(text, difficulty)
+
+    def generate_study_guide(self, segments: list[Segment], text: str) -> StudyGuideContent:
+        from core.study_guide import generate_study_guide
+
+        return generate_study_guide(segments, text)
 
     def readiness_checks(self) -> dict[str, bool]:
         settings = get_settings()

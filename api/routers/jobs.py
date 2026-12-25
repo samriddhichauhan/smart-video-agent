@@ -24,6 +24,9 @@ from api.schemas import (
     JobResultResponse,
     JobStatusResponse,
     Page,
+    QuizRequest,
+    StudyGuideRequest,
+    SummaryRequest,
     TextTaskRequest,
     TranscriptionRequest,
     TranslationRequest,
@@ -32,6 +35,7 @@ from api.schemas import (
 from api.services import AIServices
 from core.config import Settings
 from core.exceptions import ProcessingLimitError
+from core.transcriber import Segment
 from db.models import JobStatus, JobType, ProcessingJob
 from utils.validators import extract_video_id
 
@@ -62,7 +66,7 @@ def _resolve_text(body: TextTaskRequest, db: Session, current: CurrentUser, sett
         if source.transcript_id is None:
             raise JobNotReadyError(f"Job '{source.id}' has no transcript yet (status: {source.status.value}).")
         transcript = repository.get_transcript(db, current.id, source.transcript_id)
-        job_input = {"source_job_id": str(source.id)}
+        job_input = {"source_job_id": str(source.id), "transcript_id": str(transcript.id)}
     elif body.transcript_id:
         transcript = repository.get_transcript(db, current.id, body.transcript_id)
         job_input = {"transcript_id": str(transcript.id)}
@@ -83,22 +87,23 @@ def _resolve_text(body: TextTaskRequest, db: Session, current: CurrentUser, sett
     return text, job_input, links
 
 
-def _submit_media(manager, services, current, job_type: JobType, url: str, translate: bool, **extra):
+def _submit_media(manager, services, current, job_type: JobType, url: str, translate: bool, join: bool = False, **extra):
     youtube_id = extract_video_id(url)
     if job_type == JobType.video:
-        work = workflows.video_pipeline_work(services, url, youtube_id, translate, extra["summarize"], extra["quiz"])
+        work = workflows.video_pipeline_work(services, url, youtube_id, translate, extra["summarize"], extra["quiz"],
+                                             extra["study_guide"])
     else:
         work = workflows.transcription_work(services, url, youtube_id, translate)
     return manager.submit(
         current.id, job_type, work, pool="media",
-        job_input={"url": url, "video_id": youtube_id, "translate": translate, **extra},
+        job_input={"url": url, "video_id": youtube_id, "translate": translate, **extra}, join=join,
     )
 
 
 @router.post("/videos", response_model=JobAccepted, status_code=status.HTTP_202_ACCEPTED, responses=_ERRORS,
              summary="Submit a video for full processing",
              description="Transcribes (or translates) a YouTube video, then optionally summarizes it and "
-                         "generates a quiz. Returns immediately with a job id; poll the status URL.")
+                         "generates a quiz and study notes. Returns immediately with a job id; poll the status URL.")
 def submit_video(
     body: VideoSubmission, response: Response,
     current: CurrentUser = Depends(get_current_user),
@@ -106,7 +111,7 @@ def submit_video(
     services: AIServices = Depends(get_ai_services),
 ) -> JobAccepted:
     job = _submit_media(manager, services, current, JobType.video, body.url, body.translate,
-                        summarize=body.summarize, quiz=body.quiz)
+                        summarize=body.summarize, quiz=body.quiz, study_guide=body.study_guide)
     return _accepted(job, response)
 
 
@@ -122,24 +127,34 @@ def create_transcription(
 
 
 @router.post("/translations", response_model=JobAccepted, status_code=status.HTTP_202_ACCEPTED,
-             responses=_ERRORS, summary="Translate a video's speech to English")
+             responses=_ERRORS, summary="Translate a video's speech to English",
+             description="Hindi and other languages. If you already have a translation of this video, the job "
+                         "finishes at once with that one, unless `refresh` is set.")
 def create_translation(
     body: TranslationRequest, response: Response,
     current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
     manager: JobManager = Depends(get_job_manager),
     services: AIServices = Depends(get_ai_services),
 ) -> JobAccepted:
-    return _accepted(_submit_media(manager, services, current, JobType.translation, body.url, True), response)
+    youtube_id = extract_video_id(body.url)
+    if not body.refresh and (existing := repository.find_translation(db, current.id, youtube_id)):
+        return _accepted(manager.record_cached(
+            current.id, JobType.translation, {"url": body.url, "video_id": youtube_id, "translate": True},
+            video_id=existing.video_id, transcript_id=existing.id), response)
+    return _accepted(_submit_media(manager, services, current, JobType.translation, body.url, True, join=True), response)
 
 
 _TEXT_RESPONSES = {**_ERRORS, **_NOT_FOUND,
                    409: {"model": ErrorResponse, "description": "Source job has no transcript"}}
+_CACHED = ("If you already have a result for this transcript and these options, the job finishes at once with that "
+           "result and no AI call is made. Set `refresh` to create a new version.")
 
 
 @router.post("/summaries", response_model=JobAccepted, status_code=status.HTTP_202_ACCEPTED,
-             responses=_TEXT_RESPONSES, summary="Summarize a transcript")
+             responses=_TEXT_RESPONSES, summary="Summarize a transcript", description=_CACHED)
 def create_summary(
-    body: TextTaskRequest, response: Response,
+    body: SummaryRequest, response: Response,
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
     manager: JobManager = Depends(get_job_manager),
@@ -147,15 +162,23 @@ def create_summary(
     settings: Settings = Depends(get_app_settings),
 ) -> JobAccepted:
     text, job_input, links = _resolve_text(body, db, current, settings)
-    job = manager.submit(current.id, JobType.summary, workflows.summary_work(services, text, **links),
-                         pool="llm", job_input=job_input)
+    if body.target_words:
+        job_input["target_words"] = body.target_words
+    if links and not body.refresh:
+        existing = repository.find_summary(db, current.id, links["transcript_id"], body.target_words)
+        if existing:
+            return _accepted(manager.record_cached(current.id, JobType.summary, job_input,
+                                                   summary_id=existing.id, **links), response)
+    job = manager.submit(current.id, JobType.summary,
+                         workflows.summary_work(services, text, **links, target_words=body.target_words),
+                         pool="llm", job_input=job_input, join=bool(links))
     return _accepted(job, response)
 
 
 @router.post("/quizzes", response_model=JobAccepted, status_code=status.HTTP_202_ACCEPTED,
-             responses=_TEXT_RESPONSES, summary="Generate a multiple-choice quiz from a transcript")
+             responses=_TEXT_RESPONSES, summary="Generate a multiple-choice quiz from a transcript", description=_CACHED)
 def create_quiz(
-    body: TextTaskRequest, response: Response,
+    body: QuizRequest, response: Response,
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
     manager: JobManager = Depends(get_job_manager),
@@ -163,8 +186,41 @@ def create_quiz(
     settings: Settings = Depends(get_app_settings),
 ) -> JobAccepted:
     text, job_input, links = _resolve_text(body, db, current, settings)
-    job = manager.submit(current.id, JobType.quiz, workflows.quiz_work(services, text, **links),
-                         pool="llm", job_input=job_input)
+    job_input["difficulty"] = body.difficulty.value
+    if links and not body.refresh:
+        existing = repository.find_quiz(db, current.id, links["transcript_id"], body.difficulty)
+        if existing:
+            return _accepted(manager.record_cached(current.id, JobType.quiz, job_input,
+                                                   quiz_id=existing.id, **links), response)
+    job = manager.submit(current.id, JobType.quiz,
+                         workflows.quiz_work(services, text, **links, difficulty=body.difficulty),
+                         pool="llm", job_input=job_input, join=bool(links))
+    return _accepted(job, response)
+
+
+@router.post("/study-guides", response_model=JobAccepted, status_code=status.HTTP_202_ACCEPTED,
+             responses={**_ERRORS, **_NOT_FOUND}, summary="Write chapters, study notes and flashcards",
+             description="Chapter summaries, notes, key takeaways, definitions, formulas and flashcards, "
+                         "from one AI call. " + _CACHED)
+def create_study_guide(
+    body: StudyGuideRequest, response: Response,
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    manager: JobManager = Depends(get_job_manager),
+    services: AIServices = Depends(get_ai_services),
+    settings: Settings = Depends(get_app_settings),
+) -> JobAccepted:
+    text, job_input, links = _resolve_text(TextTaskRequest(transcript_id=body.transcript_id), db, current, settings)
+    if not body.refresh:
+        existing = repository.find_study_guide(db, current.id, links["transcript_id"])
+        if existing:
+            return _accepted(manager.record_cached(current.id, JobType.study_guide, job_input,
+                                                   study_guide_id=existing.id, **links), response)
+    transcript = repository.get_transcript(db, current.id, links["transcript_id"])
+    segments = [Segment(s.start_seconds, s.end_seconds, s.text) for s in transcript.segments]
+    job = manager.submit(current.id, JobType.study_guide,
+                         workflows.study_guide_work(services, segments, text, **links),
+                         pool="llm", job_input=job_input, join=True)
     return _accepted(job, response)
 
 
@@ -207,5 +263,6 @@ def get_job_result(job_id: str, current: CurrentUser = Depends(get_current_user)
             summary=job.summary.content if job.summary else None,
             quiz_id=job.quiz_id,
             quiz=job.quiz.raw_text if job.quiz else None,
+            study_guide_id=job.study_guide_id,
         ),
     )

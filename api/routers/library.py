@@ -119,7 +119,7 @@ def get_quiz(quiz_id: str, current: CurrentUser = Depends(get_current_user), db:
     quiz = repository.get_quiz(db, current.id, quiz_id)
     return QuizOut(
         id=quiz.id, video_id=quiz.video_id, transcript_id=quiz.transcript_id, title=quiz.title,
-        model_name=quiz.model_name, created_at=quiz.created_at, raw_text=quiz.raw_text,
+        difficulty=quiz.difficulty, model_name=quiz.model_name, created_at=quiz.created_at, raw_text=quiz.raw_text,
         questions=[QuestionOut.model_validate(q) for q in quiz.questions],
     )
 
@@ -143,7 +143,7 @@ def submit_attempt(quiz_id: str, body: QuizAttemptRequest,
             raise InvalidAttemptError(f"Answer for question {q.position + 1} must be between 0 and {len(q.options) - 1}.")
         results.append(AttemptQuestionResult(
             question_id=q.id, chosen_option=chosen, correct_option=q.correct_option,
-            is_correct=chosen == q.correct_option,
+            is_correct=chosen == q.correct_option, explanation=q.explanation,
         ))
 
     attempt = QuizAttempt(quiz_id=quiz.id, user_id=current.id, answers=list(body.answers),

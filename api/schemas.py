@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import (
@@ -16,12 +16,13 @@ from pydantic import (
 )
 
 from core.exceptions import InvalidURLError
-from db.models import ChatRole, JobStatus, JobType, ProcessingJob
+from db.models import ChatRole, Difficulty, JobStatus, JobType, ProcessingJob
 from utils.validators import normalize_youtube_url
 
 EXAMPLE_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 PASSWORD_MIN, PASSWORD_MAX = 10, 128
+MIN_SUMMARY_WORDS, MAX_SUMMARY_WORDS = 50, 2000
 
 
 class StrictModel(BaseModel):
@@ -127,6 +128,8 @@ class TranscriptionRequest(YouTubeRequest):
 class TranslationRequest(YouTubeRequest):
     """Translate a video's speech (e.g. Hindi) to English text."""
 
+    refresh: bool = Field(False, description="Translate again even if you already have a translation")
+
 
 class VideoSubmission(YouTubeRequest):
     """Full pipeline: transcript, plus an optional summary and quiz."""
@@ -134,6 +137,7 @@ class VideoSubmission(YouTubeRequest):
     translate: bool = Field(False, description="Translate speech to English instead of transcribing")
     summarize: bool = Field(True, description="Generate an AI summary after transcription")
     quiz: bool = Field(False, description="Generate a multiple-choice quiz after transcription")
+    study_guide: bool = Field(False, description="Write chapters, study notes and flashcards after transcription")
 
 
 class TextTaskRequest(StrictModel):
@@ -149,6 +153,26 @@ class TextTaskRequest(StrictModel):
         if sum(given) != 1:
             raise ValueError("Provide exactly one of 'transcript', 'transcript_id' or 'source_job_id'.")
         return self
+
+
+_REFRESH = Field(False, description="Create a new version even if a stored result matches this request")
+
+
+class SummaryRequest(TextTaskRequest):
+    target_words: int | None = Field(
+        None, ge=MIN_SUMMARY_WORDS, le=MAX_SUMMARY_WORDS,
+        description="Approximate length. Leave out for the standard summary.")
+    refresh: bool = _REFRESH
+
+
+class QuizRequest(TextTaskRequest):
+    difficulty: Difficulty = Difficulty.medium
+    refresh: bool = _REFRESH
+
+
+class StudyGuideRequest(StrictModel):
+    transcript_id: uuid.UUID
+    refresh: bool = Field(False, description="Write a new version. It replaces the current one and its flashcards.")
 
 
 # ================================================================ jobs
@@ -175,6 +199,7 @@ class JobStatusResponse(BaseModel):
     transcript_id: uuid.UUID | None = None
     summary_id: uuid.UUID | None = None
     quiz_id: uuid.UUID | None = None
+    study_guide_id: uuid.UUID | None = None
 
     @classmethod
     def from_job(cls, job: ProcessingJob) -> "JobStatusResponse":
@@ -192,6 +217,7 @@ class JobStatusResponse(BaseModel):
             transcript_id=job.transcript_id,
             summary_id=job.summary_id,
             quiz_id=job.quiz_id,
+            study_guide_id=job.study_guide_id,
         )
 
 
@@ -204,6 +230,7 @@ class JobResultData(BaseModel):
     summary: str | None = None
     quiz_id: uuid.UUID | None = None
     quiz: str | None = None
+    study_guide_id: uuid.UUID | None = None
 
 
 class JobResultResponse(BaseModel):
@@ -256,6 +283,7 @@ class SummaryOut(ORMModel):
     video_id: uuid.UUID | None
     transcript_id: uuid.UUID | None
     content: str
+    target_words: int | None = Field(description="Requested length; null for the standard summary")
     model_name: str | None
     created_at: datetime
 
@@ -276,6 +304,7 @@ class QuizOut(ORMModel):
     video_id: uuid.UUID | None
     transcript_id: uuid.UUID | None
     title: str | None
+    difficulty: Difficulty | None
     model_name: str | None
     created_at: datetime
     questions: list[QuestionOut] = Field(description="Correct answers are hidden until you submit an attempt")
@@ -286,6 +315,7 @@ class QuizSummaryOut(ORMModel):
     id: uuid.UUID
     video_id: uuid.UUID | None
     title: str | None
+    difficulty: Difficulty | None
     created_at: datetime
 
 
@@ -302,6 +332,7 @@ class AttemptQuestionResult(BaseModel):
     chosen_option: int | None
     correct_option: int
     is_correct: bool
+    explanation: str | None = Field(None, description="Why the correct option is right")
 
 
 class QuizAttemptOut(ORMModel):
@@ -328,6 +359,99 @@ class SavedVideoOut(ORMModel):
     note: str | None
     created_at: datetime
     video: VideoOut
+
+
+# ================================================================ learning
+
+class Chapter(BaseModel):
+    title: str
+    start_seconds: float | None = Field(description="Null if the transcript has no timestamps")
+    summary: str
+
+
+class NoteSection(BaseModel):
+    heading: str
+    points: list[str]
+
+
+class Definition(BaseModel):
+    term: str
+    definition: str
+
+
+class Formula(BaseModel):
+    name: str
+    formula: str
+    explanation: str
+
+
+Rating = Literal["again", "good", "easy"]
+
+
+class FlashcardOut(ORMModel):
+    id: uuid.UUID
+    position: int
+    front: str
+    back: str
+    box: int = Field(description="0 (new or forgotten) to 5 (well known)")
+    review_count: int
+    due_at: datetime
+    last_reviewed_at: datetime | None
+    due: bool = Field(description="Whether it's time to review this card")
+    next_minutes: dict[Rating, int] = Field(description="Minutes until the card returns, for each rating")
+
+
+class StudyGuideOut(ORMModel):
+    id: uuid.UUID
+    video_id: uuid.UUID
+    transcript_id: uuid.UUID
+    chapters: list[Chapter]
+    takeaways: list[str]
+    notes: list[NoteSection]
+    definitions: list[Definition]
+    formulas: list[Formula]
+    flashcards: list[FlashcardOut]
+    model_name: str | None
+    created_at: datetime
+
+
+class FlashcardReviewRequest(StrictModel):
+    rating: Rating
+
+
+class ActivityDay(BaseModel):
+    date: date
+    cards: int = Field(description="Flashcards reviewed")
+    questions: int = Field(description="Quiz questions answered")
+
+
+class LevelScore(BaseModel):
+    difficulty: Difficulty
+    attempts: int
+    average_percent: int
+
+
+class VideoProgress(BaseModel):
+    video_id: uuid.UUID
+    title: str | None
+    youtube_video_id: str
+    cards_total: int
+    cards_due: int
+    cards_mastered: int
+    quiz_attempts: int
+    best_percent: int | None
+
+
+class ProgressOut(BaseModel):
+    streak_days: int = Field(description="Days in a row with a review or a quiz, up to today or yesterday")
+    cards_total: int
+    cards_due: int
+    cards_mastered: int
+    quiz_attempts: int
+    average_percent: int | None
+    activity: list[ActivityDay] = Field(description="Oldest day first, ending today")
+    levels: list[LevelScore]
+    videos: list[VideoProgress] = Field(description="Videos with flashcards or quiz attempts, most cards due first")
 
 
 # ================================================================ chat

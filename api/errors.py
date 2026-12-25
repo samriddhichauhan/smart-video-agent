@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.exporter import ExportError
 from core.exceptions import (
     AudioProcessingError,
     ConfigurationError,
@@ -76,6 +77,7 @@ ERROR_MAP: list[tuple[type[VideoAssistantError], str, int]] = [
     (QueueFullError, "queue_full", 429),
     (JobNotFoundError, "job_not_found", 404),
     (JobNotReadyError, "job_not_ready", 409),
+    (ExportError, "export_unsupported", 422),
     (JobFailedError, "job_failed", 409),
     (ConfigurationError, "service_misconfigured", 503),
     (AudioProcessingError, "audio_processing_failed", 502),

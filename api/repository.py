@@ -18,10 +18,13 @@ from sqlalchemy.orm import Session
 from api.errors import ResourceNotFoundError
 from db.models import (
     ChatSession,
+    Difficulty,
+    Flashcard,
     JobStatus,
     ProcessingJob,
     Quiz,
     SavedVideo,
+    StudyGuide,
     Summary,
     Transcript,
     Video,
@@ -72,6 +75,11 @@ def get_quiz(db: Session, user_id: uuid.UUID, quiz_id) -> Quiz:
     return _one(db, select(Quiz).where(Quiz.id == qid, Quiz.user_id == user_id), "Quiz")
 
 
+def get_flashcard(db: Session, user_id: uuid.UUID, flashcard_id) -> Flashcard:
+    fid = _parse_id(flashcard_id, "Flashcard")
+    return _one(db, select(Flashcard).where(Flashcard.id == fid, Flashcard.user_id == user_id), "Flashcard")
+
+
 def get_chat_session(db: Session, user_id: uuid.UUID, session_id) -> ChatSession:
     sid = _parse_id(session_id, "Chat session")
     return _one(
@@ -89,6 +97,35 @@ def get_job(db: Session, user_id: uuid.UUID, job_id) -> ProcessingJob:
     return _one(
         db, select(ProcessingJob).where(ProcessingJob.id == jid, ProcessingJob.user_id == user_id), "Job"
     )
+
+
+# ---------------------------------------------------------------- stored results that match a request
+# A transcript never changes, so its id and the options are a complete cache key.
+
+def find_summary(db: Session, user_id: uuid.UUID, transcript_id: uuid.UUID, target_words: int | None) -> Summary | None:
+    return db.scalar(select(Summary).where(
+        Summary.user_id == user_id, Summary.transcript_id == transcript_id,
+        Summary.target_words.is_(None) if target_words is None else Summary.target_words == target_words,
+    ).order_by(Summary.created_at.desc()).limit(1))
+
+
+def find_quiz(db: Session, user_id: uuid.UUID, transcript_id: uuid.UUID, difficulty: Difficulty) -> Quiz | None:
+    """Only a quiz that can be answered; one that couldn't be read is worth creating again."""
+    return db.scalar(select(Quiz).where(
+        Quiz.user_id == user_id, Quiz.transcript_id == transcript_id, Quiz.difficulty == difficulty,
+        Quiz.questions.any(),
+    ).order_by(Quiz.created_at.desc()).limit(1))
+
+
+def find_study_guide(db: Session, user_id: uuid.UUID, transcript_id: uuid.UUID) -> StudyGuide | None:
+    return db.scalar(select(StudyGuide).where(
+        StudyGuide.user_id == user_id, StudyGuide.transcript_id == transcript_id))
+
+
+def find_translation(db: Session, user_id: uuid.UUID, youtube_video_id: str) -> Transcript | None:
+    return db.scalar(select(Transcript).join(Video).where(
+        Video.user_id == user_id, Video.youtube_video_id == youtube_video_id, Transcript.is_translation.is_(True),
+    ).order_by(Transcript.created_at.desc()).limit(1))
 
 
 # ---------------------------------------------------------------- lists

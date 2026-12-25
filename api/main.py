@@ -17,7 +17,7 @@ from sqlalchemy.engine import Engine
 from api import __version__
 from api.errors import register_exception_handlers
 from api.jobs import JobManager
-from api.routers import auth, chat, health, jobs, library
+from api.routers import auth, chat, health, jobs, learning, library
 from api.security import get_jwt_secret
 from api.services import AIServices, DefaultAIServices
 from core.config import get_settings
@@ -27,7 +27,8 @@ from db.session import build_engine, build_session_factory
 logger = get_logger(__name__)
 
 DESCRIPTION = """
-Turn YouTube videos into transcripts, English translations, AI summaries and quizzes.
+Turn YouTube videos into transcripts, English translations, AI summaries,
+study notes, flashcards and quizzes.
 
 **Authentication:** register, then log in at `/api/v1/auth/login` and send the
 access token as `Authorization: Bearer <token>` (use the **Authorize** button).
@@ -73,7 +74,7 @@ def create_app(
         lifespan=lifespan,
     )
     register_exception_handlers(app)
-    for module in (health, auth, jobs, library, chat):
+    for module in (health, auth, jobs, library, learning, chat):
         app.include_router(module.router)
     return app
 

@@ -100,9 +100,20 @@ class JobManager:
         *,
         pool: str,
         job_input: dict | None = None,
+        join: bool = False,
     ) -> ProcessingJob:
+        """Queue work. With ``join``, a job already doing exactly this is returned instead of a second one."""
         # The lock makes "count active jobs, then insert" atomic within this process.
         with self._submit_lock, session_scope(self.session_factory) as db:
+            if join:
+                active = db.scalars(select(ProcessingJob).where(
+                    ProcessingJob.user_id == user_id, ProcessingJob.type == job_type,
+                    ProcessingJob.status.in_([JobStatus.queued, JobStatus.running]),
+                )).all()
+                same = next((j for j in active if j.input == (job_input or {})), None)
+                if same:
+                    db.expunge(same)
+                    return same
             if count_active_jobs(db) >= self._max_pending:
                 raise QueueFullError("The server is busy. Try again later.")
             active_for_user = count_active_jobs(db, user_id)
@@ -119,6 +130,19 @@ class JobManager:
 
         logger.info("Job %s (%s) queued on %s pool", job.id, job_type.value, pool)
         self._executors[pool].submit(self._run, job.id, user_id, work)
+        return job
+
+    def record_cached(self, user_id: uuid.UUID, job_type: JobType, job_input: dict, **result_ids: Any) -> ProcessingJob:
+        """A finished job pointing at an existing result, so clients handle cached results like any other."""
+        now = _now()
+        with session_scope(self.session_factory) as db:
+            job = ProcessingJob(user_id=user_id, type=job_type, input={**job_input, "cached": True},
+                                status=JobStatus.succeeded, stage=JobStatus.succeeded.value,
+                                started_at=now, finished_at=now, **result_ids)
+            db.add(job)
+            db.flush()
+            db.refresh(job)
+            db.expunge(job)
         return job
 
     def stats(self) -> dict[str, int]:
