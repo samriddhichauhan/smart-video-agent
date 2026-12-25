@@ -3,7 +3,8 @@
 Ownership model (used for authorization):
 
 * Top-level private resources carry ``user_id`` directly: videos, summaries,
-  quizzes, quiz attempts, chat sessions, saved videos, processing jobs.
+  quizzes, quiz attempts, study guides, flashcards, flashcard reviews, chat
+  sessions, saved videos, processing jobs.
 * Child rows are owned through their parent: transcripts and segments via
   ``videos.user_id``, questions via ``quizzes.user_id``, chat messages via
   ``chat_sessions.user_id``.
@@ -34,7 +35,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from db.base import Base, CreatedAt, Timestamps, UTCDateTime, UUIDPrimaryKey
+from db.base import Base, CreatedAt, Timestamps, UTCDateTime, UUIDPrimaryKey, utcnow
 
 
 def _enum(cls: type[enum.Enum], name: str) -> Enum:
@@ -51,6 +52,7 @@ class JobType(str, enum.Enum):
     translation = "translation"
     summary = "summary"
     quiz = "quiz"
+    study_guide = "study_guide"
 
 
 class JobStatus(str, enum.Enum):
@@ -58,6 +60,12 @@ class JobStatus(str, enum.Enum):
     running = "running"
     succeeded = "succeeded"
     failed = "failed"
+
+
+class Difficulty(str, enum.Enum):
+    easy = "easy"
+    medium = "medium"
+    hard = "hard"
 
 
 class ChatRole(str, enum.Enum):
@@ -209,6 +217,7 @@ class Summary(UUIDPrimaryKey, CreatedAt, Base):
     video_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"))
     transcript_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("transcripts.id", ondelete="SET NULL"))
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    target_words: Mapped[int | None] = mapped_column(Integer)  # requested length; null = standard summary
     model_name: Mapped[str | None] = mapped_column(String(64))
 
     video: Mapped[Video | None] = relationship(back_populates="summaries")
@@ -217,6 +226,7 @@ class Summary(UUIDPrimaryKey, CreatedAt, Base):
         Index("ix_summaries_user_id_created_at", "user_id", "created_at"),
         Index("ix_summaries_video_id", "video_id"),
         Index("ix_summaries_transcript_id", "transcript_id"),
+        CheckConstraint("target_words IS NULL OR target_words > 0", name="target_words_positive"),
     )
 
 
@@ -227,6 +237,8 @@ class Quiz(UUIDPrimaryKey, CreatedAt, Base):
     video_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"))
     transcript_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("transcripts.id", ondelete="SET NULL"))
     title: Mapped[str | None] = mapped_column(String(255))
+    # Null for quizzes made before levels existed.
+    difficulty: Mapped[Difficulty | None] = mapped_column(_enum(Difficulty, "difficulty"))
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)  # exact LLM output, also shown in Streamlit
     model_name: Mapped[str | None] = mapped_column(String(64))
 
@@ -278,6 +290,75 @@ class QuizAttempt(UUIDPrimaryKey, CreatedAt, Base):
         Index("ix_quiz_attempts_user_id_quiz_id", "user_id", "quiz_id"),
         Index("ix_quiz_attempts_quiz_id", "quiz_id"),
         CheckConstraint("total >= 0 AND score >= 0 AND score <= total", name="score_range"),
+    )
+
+
+# ---------------------------------------------------------------- study guides & flashcards
+
+class StudyGuide(UUIDPrimaryKey, CreatedAt, Base):
+    """Learning material for one transcript. Writing a new version replaces it."""
+
+    __tablename__ = "study_guides"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(FK_USER, ondelete="CASCADE"), nullable=False)
+    video_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), nullable=False)
+    transcript_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("transcripts.id", ondelete="CASCADE"), nullable=False)
+    chapters: Mapped[list[dict]] = mapped_column(JSON, nullable=False)     # title, start_seconds, summary
+    takeaways: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    notes: Mapped[list[dict]] = mapped_column(JSON, nullable=False)        # heading, points
+    definitions: Mapped[list[dict]] = mapped_column(JSON, nullable=False)  # term, definition
+    formulas: Mapped[list[dict]] = mapped_column(JSON, nullable=False)     # name, formula, explanation
+    model_name: Mapped[str | None] = mapped_column(String(64))
+
+    flashcards: Mapped[list["Flashcard"]] = relationship(
+        back_populates="guide", cascade="all, delete-orphan", passive_deletes=True, order_by="Flashcard.position",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("transcript_id", name="uq_study_guides_transcript_id"),
+        Index("ix_study_guides_user_id", "user_id"),
+        Index("ix_study_guides_video_id", "video_id"),
+    )
+
+
+class Flashcard(UUIDPrimaryKey, Base):
+    """A card and its revision state (see ``core.revision``)."""
+
+    __tablename__ = "flashcards"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(FK_USER, ondelete="CASCADE"), nullable=False)
+    guide_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("study_guides.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    front: Mapped[str] = mapped_column(Text, nullable=False)
+    back: Mapped[str] = mapped_column(Text, nullable=False)
+    box: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    due_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    last_reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+    guide: Mapped[StudyGuide] = relationship(back_populates="flashcards")
+
+    __table_args__ = (
+        UniqueConstraint("guide_id", "position", name="uq_flashcards_guide_id_position"),
+        Index("ix_flashcards_user_id_due_at", "user_id", "due_at"),
+        CheckConstraint("box >= 0 AND box <= 5", name="box_range"),
+        CheckConstraint("review_count >= 0", name="review_count_non_negative"),
+    )
+
+
+class FlashcardReview(UUIDPrimaryKey, CreatedAt, Base):
+    """History for the progress page. Kept when the card is replaced or deleted."""
+
+    __tablename__ = "flashcard_reviews"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(FK_USER, ondelete="CASCADE"), nullable=False)
+    flashcard_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("flashcards.id", ondelete="SET NULL"))
+    rating: Mapped[str] = mapped_column(String(8), nullable=False)
+
+    __table_args__ = (
+        Index("ix_flashcard_reviews_user_id_created_at", "user_id", "created_at"),
+        Index("ix_flashcard_reviews_flashcard_id", "flashcard_id"),
+        CheckConstraint("rating IN ('again', 'good', 'easy')", name="rating"),
     )
 
 
@@ -355,6 +436,7 @@ class ProcessingJob(UUIDPrimaryKey, CreatedAt, Base):
     transcript_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("transcripts.id", ondelete="SET NULL"))
     summary_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("summaries.id", ondelete="SET NULL"))
     quiz_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("quizzes.id", ondelete="SET NULL"))
+    study_guide_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("study_guides.id", ondelete="SET NULL"))
 
     transcript: Mapped[Transcript | None] = relationship()
     summary: Mapped[Summary | None] = relationship()
@@ -368,6 +450,7 @@ class ProcessingJob(UUIDPrimaryKey, CreatedAt, Base):
         Index("ix_processing_jobs_transcript_id", "transcript_id"),
         Index("ix_processing_jobs_summary_id", "summary_id"),
         Index("ix_processing_jobs_quiz_id", "quiz_id"),
+        Index("ix_processing_jobs_study_guide_id", "study_guide_id"),
     )
 
     @property
