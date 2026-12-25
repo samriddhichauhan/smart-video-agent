@@ -29,6 +29,12 @@ async function study(page: Page, { summary = true, quiz = true } = {}) {
   await expect(page.getByRole("heading", { name: "Me at the zoo" })).toBeVisible();
 }
 
+async function createNotes(page: Page) {
+  await page.getByRole("tab", { name: "Notes" }).click();
+  await page.getByRole("button", { name: "Create study notes" }).click();
+  await expect(page.getByRole("heading", { name: "Key takeaways" })).toBeVisible();
+}
+
 const nav = (page: Page) => page.getByRole("navigation", { name: "Main" }).filter({ visible: true });
 
 test("landing link survives registration and becomes a processed video @mobile", async ({ page }) => {
@@ -208,11 +214,116 @@ test("summary and quiz can be created later, and the quiz is scored", async ({ p
   await expect(page.getByText("1 question left blank")).toBeVisible();
   await page.getByRole("button", { name: "Check answers" }).click();
   await expect(page.getByRole("heading", { name: "You got 1 of 3" })).toBeVisible();
+  await expect(page.getByText("33% on the medium level")).toBeVisible();
   await expect(page.getByText("You skipped this one.")).toBeVisible();
+  await expect(page.getByText("Because the video says so 2.")).toBeVisible();
 
   await nav(page).getByRole("link", { name: "Quizzes" }).click();
   await page.getByRole("link", { name: /Me at the zoo/ }).click();
   await expect(page.getByRole("region", { name: "Past attempts" })).toContainText("1 of 3");
+});
+
+test("summary length and quiz level can be chosen, and finished ones are kept", async ({ page }) => {
+  await register(page);
+  await study(page);
+  await page.getByRole("tab", { name: "Summary" }).click();
+  const length = page.getByLabel("Length");
+  await length.selectOption("100");
+  await expect(page.getByRole("heading", { name: "No 100-word summary yet" })).toBeVisible();
+  await page.getByRole("button", { name: "Create summary" }).click();
+  await expect(page.getByText("A summary of about 100 words.")).toBeVisible();
+
+  await length.selectOption("custom");
+  await page.getByLabel("Number of words").fill("20");
+  await expect(page.getByText("Choose between 50 and 2,000 words.")).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: /summary|version/ })).toBeDisabled();
+  await page.getByLabel("Number of words").fill("320");
+  await page.getByRole("button", { name: "Create summary" }).click();
+  await expect(page.getByText("A summary of about 320 words.")).toBeVisible();
+  await length.selectOption("standard");
+  await expect(page.getByRole("heading", { name: "Executive Summary" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Quiz" }).click();
+  await expect(page.getByRole("heading", { name: "A medium question 1?" })).toBeVisible();
+  await page.getByText("Hard", { exact: true }).click();
+  await page.getByRole("button", { name: "Create quiz" }).click();
+  await expect(page.getByRole("heading", { name: "A hard question 1?" })).toBeVisible();
+  await page.getByText("Medium", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "A medium question 1?" })).toBeVisible();
+});
+
+test("study notes, flashcard review, progress and exports @mobile", async ({ page }) => {
+  test.setTimeout(90_000); // a long journey on purpose
+  await register(page);
+  await page.goto("/progress");
+  await expect(page.getByRole("heading", { name: "Nothing to show yet" })).toBeVisible();
+  await study(page, { summary: false, quiz: false });
+  await createNotes(page);
+  for (const text of ["The speaker introduces the elephants.", "They are really, really long.", "The long nose of an elephant.", "L = 2 × m"]) {
+    await expect(page.getByText(text)).toBeVisible();
+  }
+  await page.getByRole("button", { name: /Play from 0:04 ?Their trunks/ }).click();
+  await page.getByRole("tab", { name: "Transcript" }).click();
+  await expect(page.getByRole("button", { name: /Play from 0:04/ })).toHaveAttribute("aria-current", "true");
+
+  await page.getByRole("tab", { name: "Cards" }).click();
+  await expect(page.getByRole("heading", { name: "2 cards to review" })).toBeVisible();
+  await page.getByRole("button", { name: "Start review" }).click();
+  const show = page.getByRole("button", { name: "Show answer" });
+  await expect(page.getByRole("heading", { name: "What animals are shown?" })).toBeFocused();
+  await show.click();
+  await page.getByRole("button", { name: "Forgot 10 min" }).click();
+  await expect(page.getByRole("heading", { name: "What is cool about them?" })).toBeVisible();
+  await show.click();
+  await page.getByRole("button", { name: "Easy 3 days" }).click();
+  await expect(page.getByRole("heading", { name: "What animals are shown?" })).toBeVisible(); // the forgotten one returns
+  await show.click();
+  await page.getByRole("button", { name: "Knew it 1 day" }).click();
+  await expect(page.getByRole("heading", { name: "All done for now" })).toBeVisible();
+
+  for (const [item, name, magic] of [["PDF (.pdf)", "Me-at-the-zoo-study-pack.pdf", "%PDF"], ["Word (.docx)", "Me-at-the-zoo-study-pack.docx", "PK"]]) {
+    await page.getByRole("button", { name: "Export" }).click();
+    const waiting = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+    const file = await waiting;
+    expect(file.suggestedFilename()).toBe(name);
+    expect((await readFile(await file.path(), "latin1")).startsWith(magic)).toBe(true);
+  }
+
+  await nav(page).getByRole("link", { name: "Progress" }).click();
+  await expect(page.getByText("0 of 2 cards mastered")).toBeVisible();
+  await page.getByText("Show as a table").click();
+  await expect(page.getByRole("row").nth(1).getByRole("cell").nth(1)).toHaveText("3");
+
+  await page.getByRole("link", { name: "Me at the zoo" }).click();
+  await page.getByRole("tab", { name: "Notes" }).click();
+  await page.getByRole("button", { name: "Write new notes" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Replace notes" }).click();
+  await page.getByRole("tab", { name: "Cards" }).click();
+  await expect(page.getByRole("heading", { name: "2 cards to review" })).toBeVisible();
+  await page.goto("/progress"); // history survives replacing the cards
+  await page.getByRole("link", { name: /Review 2 cards/ }).click();
+  await expect(page.getByRole("button", { name: "Start review" })).toBeVisible();
+});
+
+test("a Hindi video can be translated to English afterwards", async ({ page }) => {
+  await register(page);
+  await page.goto("/submit");
+  await page.getByLabel("YouTube link").fill("https://youtu.be/HINDIVIDEO1");
+  await page.getByRole("checkbox", { name: "AI summary" }).click();
+  await page.getByRole("checkbox", { name: "Multiple-choice quiz" }).click();
+  await page.getByRole("checkbox", { name: "Study notes and flashcards" }).click();
+  await page.getByRole("button", { name: "Process video" }).click();
+  await expect(page.getByRole("heading", { name: "Your video is ready" })).toBeVisible({ timeout: 25_000 });
+  await page.getByRole("link", { name: "Open study page" }).click();
+  await page.getByRole("button", { name: "Translate Hindi to English" }).click();
+  await expect(page.getByRole("status").filter({ hasText: /Waiting|Starting|Downloading|Translating/ })).toBeVisible();
+  await expect(page.getByLabel("Version").locator("option:checked")).toHaveText(/English translation/, { timeout: 15_000 });
+  await expect(page.getByRole("button", { name: /Translate Hindi/ })).toHaveCount(0);
+  // Notes belong to a transcript: the original's are still there.
+  await page.getByLabel("Version").selectOption({ index: 0 });
+  await page.getByRole("tab", { name: "Notes" }).click();
+  await expect(page.getByRole("heading", { name: "Key takeaways" })).toBeVisible();
 });
 
 test("library: save, search, unsave and delete", async ({ page }) => {
@@ -316,10 +427,18 @@ for (const theme of ["light", "dark"] as const) {
     await check("submit");
     await study(page);
     await check("workspace");
-    for (const tab of ["Summary", "Quiz", "Chat"]) {
+    for (const tab of ["Summary", "Notes", "Cards", "Quiz", "Chat"]) {
       await page.getByRole("tab", { name: tab }).click();
       await check(`workspace-${tab.toLowerCase()}`);
     }
+    await createNotes(page);
+    await check("workspace-notes-filled");
+    await page.getByRole("tab", { name: "Cards" }).click();
+    await page.getByRole("button", { name: "Start review" }).click();
+    await page.getByRole("button", { name: "Show answer" }).click();
+    await check("workspace-card");
+    await page.getByRole("button", { name: /Knew it/ }).click();
+    await page.getByRole("tab", { name: "Chat" }).click();
     await page.getByLabel("Your question").fill("Say something wrong about elephants");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByText("couldn’t be matched")).toBeVisible();
@@ -328,7 +447,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("log").locator("strong")).toBeVisible();
     await expect(page.getByRole("button", { name: "Clear chat" })).toBeEnabled();
     await check("workspace-chat-answer");
-    for (const [path, heading] of [["dashboard", "Recent videos"], ["library", "Nothing saved yet"], ["quizzes", "Quizzes"], ["settings", "Profile"]]) {
+    for (const [path, heading] of [["dashboard", "Recent videos"], ["library", "Nothing saved yet"], ["quizzes", "Quizzes"], ["progress", "By video"], ["settings", "Profile"]]) {
       await page.goto(`/${path}`);
       await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
       await page.waitForLoadState("networkidle");

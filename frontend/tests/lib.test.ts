@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { fileName, quizText, toSrt, toVtt, transcriptText } from "@/lib/export";
-import { safeNext, subtitleTime, timecode } from "@/lib/format";
+import { languageName, safeNext, subtitleTime, timecode, waitLabel, wordCount } from "@/lib/format";
+import { isMaking } from "@/lib/queries";
 import { segmentAt, splitMatches } from "@/lib/search";
 import { createRefresher } from "@/lib/server/refresher";
 import { hideCitations, linkCitations, readEvents } from "@/lib/sse";
-import type { TokenResponse } from "@/lib/types";
+import type { Job, TokenResponse } from "@/lib/types";
 import { youtubeId } from "@/lib/youtube";
 
 const segments = [
@@ -24,6 +25,33 @@ describe("format", () => {
     for (const bad of [null, "", "https://evil.test", "//evil.test", "/\\evil.test", "/\t/evil.test", "javascript:alert(1)"]) {
       expect(safeNext(bad)).toBe("/dashboard");
     }
+  });
+});
+
+describe("study tools", () => {
+  it("describes when a card returns", () => {
+    expect([10, 90, 1440, 43200].map(waitLabel)).toEqual(["10 min", "2 hours", "1 day", "30 days"]);
+  });
+  it("accepts the summary lengths the API accepts", () => {
+    expect(["50", " 300 ", "2000"].map(wordCount)).toEqual([50, 300, 2000]);
+    expect(["", "49", "2001", "1e3", "-100", "99.5", "abc"].map(wordCount)).toEqual(Array(7).fill(null));
+  });
+  it("names languages and survives unknown codes", () => {
+    expect(languageName("hi")).toBe("Hindi");
+    expect(languageName("not a code")).toBe("not a code");
+  });
+  it("recognises work already in progress, with the same options only", () => {
+    const job = (changes: Partial<Job>) =>
+      ({ status: "running", type: "quiz", input: { transcript_id: "t", difficulty: "hard" }, ...changes }) as Job;
+    expect(isMaking(job({}), "quiz", "v", "t", { difficulty: "hard" })).toBe(true);
+    expect(isMaking(job({}), "quiz", "v", "t", { difficulty: "easy" })).toBe(false);
+    expect(isMaking(job({}), "quiz", "v", "other", { difficulty: "hard" })).toBe(false);
+    expect(isMaking(job({ status: "failed" }), "quiz", "v", "t", { difficulty: "hard" })).toBe(false);
+    const video = job({ type: "video", video_id: "v", input: { summarize: true, quiz: true, study_guide: true }, quiz_id: "done" });
+    expect(isMaking(video, "summary", "v", "t", {})).toBe(true);
+    expect(isMaking(video, "summary", "v", "t", { target_words: 100 })).toBe(false);
+    expect(isMaking(video, "quiz", "v", "t", { difficulty: "medium" })).toBe(false);
+    expect(isMaking(video, "study_guide", "v", "t", {})).toBe(true);
   });
 });
 

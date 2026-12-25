@@ -27,6 +27,7 @@ from api.main import create_app  # noqa: E402
 from api.services import VideoTranscription  # noqa: E402
 from core.chat_with_video import VideoChat  # noqa: E402
 from core.exceptions import AudioProcessingError, LLMError  # noqa: E402
+from core.study_guide import StudyGuideContent  # noqa: E402
 from core.transcriber import Segment  # noqa: E402
 from core.transcript_index import TranscriptIndex  # noqa: E402
 from db import models  # noqa: E402,F401
@@ -37,7 +38,7 @@ LINES = ["Alright, so here we are, one of the elephants.",
          "The cool thing about these guys is that they have really long trunks.",
          "And that's cool.", "And that's pretty much all there is to say."]
 QUIZ = "\n\n".join(
-    f"Question: Test question {n}?\nA) Wrong {n}\nB) Right {n}\nC) Other {n}\nD) None {n}\nCorrect Answer: B" for n in (1, 2, 3)
+    f"Question: Test question {n}?\nA) Wrong {n}\nB) Right {n}\nC) Other {n}\nD) None {n}\nCorrect Answer: B\nExplanation: Because the video says so {n}." for n in (1, 2, 3)
 )
 
 
@@ -73,17 +74,31 @@ class StubServices:
         time.sleep(1.5)
         text = " ".join(LINES) + (" LLMFAIL" if "LLMFAILURE1" in url else "")
         segments = [Segment(i * 4.0, i * 4.0 + 4, line) for i, line in enumerate(LINES)]
-        return VideoTranscription(text, segments, "en", {"title": "Me at the zoo", "duration_seconds": 19, "channel": "jawed"})
+        return VideoTranscription(text, segments, "hi" if "HINDIVIDEO1" in url and not translate else "en", {"title": "Me at the zoo", "duration_seconds": 19, "channel": "jawed"})
 
-    def summarize(self, text):
+    def summarize(self, text, target_words=None):
         time.sleep(1)
         if "LLMFAIL" in text:
             raise LLMError("Summarizing chunk 1 failed.")
+        if target_words:
+            return f"A summary of about {target_words} words."
         return "## Executive Summary\n\nElephants have **long trunks**.\n\n<script>window.__xss = true</script>\n\n- First point\n- Second point"
 
-    def generate_quiz(self, text):
+    def generate_quiz(self, text, difficulty="medium"):
         time.sleep(1)
-        return QUIZ
+        return QUIZ.replace("Test question", f"A {difficulty} question")
+
+    def generate_study_guide(self, segments, text):
+        time.sleep(1)
+        return StudyGuideContent(
+            chapters=[{"title": "Meeting the elephants", "start_seconds": 0.0, "summary": "The speaker introduces the elephants."},
+                      {"title": "Their trunks", "start_seconds": 4.0, "summary": "Why the trunks are cool."}],
+            takeaways=["Elephants have really long trunks."],
+            notes=[{"heading": "Trunks", "points": ["They are really, really long."]}],
+            definitions=[{"term": "Trunk", "definition": "The long nose of an elephant."}],
+            formulas=[{"name": "Trunk length", "formula": "L = 2 × m", "explanation": "A made-up rule."}],
+            flashcards=[{"front": "What animals are shown?", "back": "Elephants"}, {"front": "What is cool about them?", "back": "Long trunks"}],
+        )
 
     def readiness_checks(self):
         return {"ffmpeg": True, "mistral_api_key": True}
