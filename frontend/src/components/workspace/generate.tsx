@@ -8,6 +8,7 @@ import { stageLabel } from "@/lib/format";
 import type { useGenerate } from "@/lib/queries";
 
 export type Generation = ReturnType<typeof useGenerate>;
+type Progress = Pick<Generation, "busy" | "stage" | "error">;
 
 export function PanelSkeleton({ label }: { label: string }) {
   return (
@@ -17,7 +18,7 @@ export function PanelSkeleton({ label }: { label: string }) {
   );
 }
 
-export function GenerateStatus({ generation }: { generation: Generation }) {
+export function GenerateStatus({ generation }: { generation: Progress }) {
   if (generation.busy) {
     return (
       <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -34,7 +35,7 @@ export function GeneratePrompt({ generation, disabled, icon, title, description,
   return (
     <EmptyState icon={icon} title={title} description={description}>
       <div className="flex flex-col items-center gap-4">
-        {!generation.busy && <Button disabled={disabled} onClick={generation.start}>{generation.error ? "Try again" : action}</Button>}
+        {!generation.busy && <Button disabled={disabled} onClick={() => generation.start()}>{generation.error ? "Try again" : action}</Button>}
         <GenerateStatus generation={generation} />
       </div>
     </EmptyState>

@@ -7,7 +7,7 @@ import {
 import type { TokenResponse } from "@/lib/types";
 
 // auth/login and auth/refresh are left out on purpose: their responses contain tokens.
-const ALLOWED = /^(auth\/me|videos|transcriptions|translations|summaries|quizzes|(jobs|library|chat)(\/[\w-]+)*)$/;
+const ALLOWED = /^(auth\/me|videos|transcriptions|translations|summaries|quizzes|study-guides|(jobs|library|chat)(\/[\w-]+)*)$/;
 
 /** Forwards to FastAPI with the access token from the cookie, refreshing it when it expires. */
 async function forward(request: NextRequest, ctx: RouteContext<"/api/v1/[...path]">) {

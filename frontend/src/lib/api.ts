@@ -87,6 +87,7 @@ export const api = {
   get: <T>(path: string) => backend<T>(path, "GET"),
   post: <T>(path: string, body: unknown) => backend<T>(path, "POST", body),
   delete: (path: string) => backend<void>(path, "DELETE"),
+  file: async (path: string) => (await send(`/api/v1${path}`, "GET").catch(loginIfSignedOut)).blob(),
   /** Every item of a paginated list, newest first. */
   async all<T>(path: string): Promise<T[]> {
     const items: T[] = [];

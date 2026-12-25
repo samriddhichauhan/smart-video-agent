@@ -1,6 +1,6 @@
 "use client";
 
-import { Clapperboard, House, ListChecks, LogOut, Plus, Settings } from "lucide-react";
+import { ChartNoAxesColumn, Clapperboard, House, ListChecks, LogOut, Plus, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Brand } from "@/components/brand";
@@ -16,6 +16,7 @@ const NAV = [
   { href: "/submit", label: "New video", icon: Plus, match: ["/submit"] },
   { href: "/library", label: "Library", icon: Clapperboard, match: ["/library", "/videos"] },
   { href: "/quizzes", label: "Quizzes", icon: ListChecks, match: ["/quizzes", "/quiz"] },
+  { href: "/progress", label: "Progress", icon: ChartNoAxesColumn, match: ["/progress"] },
   { href: "/settings", label: "Settings", icon: Settings, match: ["/settings"] },
 ];
 

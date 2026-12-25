@@ -5,11 +5,12 @@ import type { Job, JobType, Video } from "@/lib/types";
 
 const KIND: Record<JobType, string> = {
   video: "Video", transcription: "Transcript", translation: "Translation", summary: "Summary", quiz: "Quiz",
+  study_guide: "Study notes",
 };
 
 export function JobRow({ job, videos }: { job: Job; videos?: Video[] }) {
   const title = videos?.find((v) => v.id === job.video_id)?.title ?? job.input.url ?? "Deleted video";
-  // Processing jobs have a progress page; summary and quiz jobs show progress in the workspace.
+  // Processing jobs have a progress page; the others show progress in the workspace.
   const href = job.input.url && job.status !== "succeeded" ? `/submit?job=${job.job_id}` : job.video_id ? `/videos/${job.video_id}` : null;
   const body = (
     <>

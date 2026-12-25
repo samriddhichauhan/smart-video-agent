@@ -8,12 +8,14 @@ import { EmptyState, ErrorState, PageHeader } from "@/components/states";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useJobs, useMe, useVideos } from "@/lib/queries";
+import { plural } from "@/lib/format";
+import { useJobs, useMe, useProgress, useVideos } from "@/lib/queries";
 
 export function Dashboard() {
   const me = useMe();
   const videos = useVideos();
   const jobs = useJobs();
+  const due = useProgress().data?.cards_due; // an extra: if it fails to load, the page is fine without it
   const name = me.data?.display_name;
 
   return (
@@ -25,6 +27,12 @@ export function Dashboard() {
         <Input id="quick-url" name="url" type="url" required placeholder="Paste a YouTube link" className="h-11 bg-card" />
         <Button type="submit" size="lg">Continue <ArrowRight /></Button>
       </form>
+
+      {!!due && (
+        <p className="mt-6 text-sm">
+          <Link href="/progress" className="font-medium underline underline-offset-4">{plural(due, "flashcard")} to review</Link>
+        </p>
+      )}
 
       <section aria-labelledby="recent-videos" className="mt-12">
         <div className="mb-4 flex items-center justify-between">

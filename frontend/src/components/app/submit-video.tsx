@@ -23,8 +23,8 @@ function useSubmit() {
   const router = useRouter();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ url, translate = false, summarize = false, quiz = false }: JobInput) =>
-      api.post<JobAccepted>("/videos", { url, translate, summarize, quiz }),
+    mutationFn: ({ url, translate = false, summarize = false, quiz = false, study_guide = false }: JobInput) =>
+      api.post<JobAccepted>("/videos", { url, translate, summarize, quiz, study_guide }),
     onSuccess: (job) => {
       client.invalidateQueries({ queryKey: ["jobs"] });
       router.push(`/submit?job=${job.job_id}`); // in the URL, so a reload keeps the progress view
@@ -46,6 +46,7 @@ function SubmitForm({ initialUrl }: { initialUrl: string }) {
   const [translate, setTranslate] = useState(false);
   const [summarize, setSummarize] = useState(true);
   const [quiz, setQuiz] = useState(true);
+  const [studyGuide, setStudyGuide] = useState(false);
   const submit = useSubmit();
   const id = youtubeId(url);
   const error = touched && !id
@@ -61,7 +62,7 @@ function SubmitForm({ initialUrl }: { initialUrl: string }) {
         onSubmit={(event) => {
           event.preventDefault();
           setTouched(true);
-          if (id) submit.mutate({ url: url.trim(), translate, summarize, quiz });
+          if (id) submit.mutate({ url: url.trim(), translate, summarize, quiz, study_guide: studyGuide });
         }}
       >
         <div className="space-y-2">
@@ -94,6 +95,7 @@ function SubmitForm({ initialUrl }: { initialUrl: string }) {
           <div className="space-y-3">
             <Label className="flex items-center gap-3 font-normal"><Checkbox checked={summarize} onCheckedChange={setSummarize} /> AI summary</Label>
             <Label className="flex items-center gap-3 font-normal"><Checkbox checked={quiz} onCheckedChange={setQuiz} /> Multiple-choice quiz</Label>
+            <Label className="flex items-center gap-3 font-normal"><Checkbox checked={studyGuide} onCheckedChange={setStudyGuide} /> Study notes and flashcards</Label>
           </div>
         </fieldset>
 
@@ -110,6 +112,7 @@ function jobSteps(job: Job): string[] {
     translate ? "translating" : "transcribing",
     ...(job.input.summarize ? ["summarizing"] : []),
     ...(job.input.quiz ? ["generating_quiz"] : []),
+    ...(job.input.study_guide ? ["writing_notes"] : []),
   ];
 }
 
@@ -118,7 +121,8 @@ function currentStep(job: Job, steps: string[]): number {
   if (job.status === "succeeded") return steps.length;
   if (job.status !== "failed") return steps.indexOf(job.stage);
   if (!job.transcript_id) return -1; // download or transcription; the API doesn't say which
-  return steps.indexOf(job.input.summarize && !job.summary_id ? "summarizing" : "generating_quiz");
+  const failed = job.input.summarize && !job.summary_id ? "summarizing" : job.input.quiz && !job.quiz_id ? "generating_quiz" : "writing_notes";
+  return steps.indexOf(failed);
 }
 
 function JobProgress({ id }: { id: string }) {

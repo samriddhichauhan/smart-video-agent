@@ -31,6 +31,7 @@ export function QuizPlayer({ quiz }: { quiz: Quiz }) {
     onSuccess: (data) => {
       setResult(data);
       client.invalidateQueries({ queryKey: ["attempts", quiz.id] });
+      client.invalidateQueries({ queryKey: ["progress"] });
       focusHeading();
     },
   });
@@ -48,6 +49,7 @@ export function QuizPlayer({ quiz }: { quiz: Quiz }) {
     return (
       <div>
         <h2 ref={heading} tabIndex={-1} className="text-2xl font-semibold outline-none">You got {result.score} of {result.total}</h2>
+        <p className="mt-1 text-muted-foreground">{Math.round((100 * result.score) / result.total)}%{quiz.difficulty && ` on the ${quiz.difficulty} level`}</p>
         <Button className="mt-4" onClick={() => { setAnswers(questions.map(() => null)); setResult(null); go(0); }}>Try again</Button>
         <ol className="mt-8 space-y-8">
           {questions.map((q, i) => {
@@ -70,10 +72,12 @@ export function QuizPlayer({ quiz }: { quiz: Quiz }) {
                   })}
                 </ul>
                 {r.chosen_option === null && <p className="mt-2 text-sm text-muted-foreground">You skipped this one.</p>}
+                {r.explanation && <p className="mt-3 text-sm leading-relaxed"><span className="font-medium">Why: </span>{r.explanation}</p>}
               </li>
             );
           })}
         </ol>
+        <p className="mt-8 text-sm text-muted-foreground">AI writes the questions, answers and explanations, and it can be wrong. If one looks off, check the video.</p>
         <Attempts quizId={quiz.id} />
       </div>
     );

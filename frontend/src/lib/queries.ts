@@ -4,7 +4,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { isActive } from "@/lib/format";
 import type {
-  Attempt, Job, JobAccepted, Page, Quiz, QuizInfo, SavedVideo, Summary, Transcript, User, Video, VideoDetail,
+  Attempt, Flashcard, Job, JobAccepted, JobInput, Page, Progress, Quiz, QuizInfo, Rating, SavedVideo, StudyGuide, Summary,
+  Transcript, User, Video, VideoDetail,
 } from "@/lib/types";
 
 const POLL_MS = 2000;
@@ -58,29 +59,69 @@ export function useJob(id?: string | null) {
   const ended = !!query.data && !isActive(query.data);
   useEffect(() => {
     if (!ended) return;
-    for (const key of ["videos", "video", "summaries", "quizzes", "jobs"]) {
+    for (const key of ["videos", "video", "summaries", "quizzes", "study-guides", "progress", "jobs"]) {
       client.invalidateQueries({ queryKey: [key] });
     }
   }, [ended, client]);
   return query;
 }
 
-/** Create a summary or quiz for a transcript, including one already running after a reload. */
-export function useGenerate(kind: "summary" | "quiz", videoId: string, transcriptId?: string) {
+type GenerateKind = "summary" | "quiz" | "study_guide";
+type GenerateOptions = Pick<JobInput, "target_words" | "difficulty">;
+const GENERATE_PATH: Record<GenerateKind, string> = { summary: "/summaries", quiz: "/quizzes", study_guide: "/study-guides" };
+
+/** Whether a job is already making this, including jobs started before a reload. */
+export function isMaking(job: Job, kind: GenerateKind, videoId: string, transcriptId: string | undefined, options: GenerateOptions) {
+  if (!isActive(job)) return false;
+  if (job.type === kind) {
+    return job.input.transcript_id === transcriptId && job.input.target_words === options.target_words &&
+      job.input.difficulty === options.difficulty;
+  }
+  if (job.type !== "video" || job.video_id !== videoId) return false;
+  // Processing a new video makes the standard summary and a medium quiz.
+  if (kind === "summary") return !!job.input.summarize && !job.summary_id && !options.target_words;
+  if (kind === "quiz") return !!job.input.quiz && !job.quiz_id && options.difficulty === "medium";
+  return !!job.input.study_guide && !job.study_guide_id;
+}
+
+/** Create study material for a transcript. The API returns a stored result when it has one, unless `refresh` is set. */
+export function useGenerate(kind: GenerateKind, videoId: string, transcriptId?: string, options: GenerateOptions = {}) {
+  const client = useQueryClient();
+  const key = JSON.stringify([transcriptId, options]);
+  // What was started last. It only counts while the same options are chosen.
+  const [started, setStarted] = useState<{ key: string; jobId?: string } | null>(null);
+  const mine = started?.key === key;
+  const jobs = useJobs();
+  const running = jobs.data?.items.find((job) => isMaking(job, kind, videoId, transcriptId, options));
+  const jobId = (mine ? started.jobId : undefined) ?? running?.job_id;
+  const job = useJob(jobId);
+  const start = useMutation({
+    mutationFn: (refresh: boolean) =>
+      api.post<JobAccepted>(GENERATE_PATH[kind], { transcript_id: transcriptId, ...options, refresh }),
+    onMutate: () => setStarted({ key }),
+    onSuccess: (accepted) => {
+      setStarted({ key, jobId: accepted.job_id });
+      client.invalidateQueries({ queryKey: ["jobs"] });
+    },
+  });
+  return {
+    start: (refresh = false) => start.mutate(refresh),
+    busy: (mine && start.isPending) || (!!jobId && job.isPending) || isActive(job.data),
+    stage: job.data?.stage ?? "queued",
+    error: (mine ? start.error?.message : undefined) ?? (job.data?.status === "failed" ? job.data.error?.message : undefined),
+  };
+}
+
+/** Translate a video's speech to English. The result is another transcript of the same video. */
+export function useTranslate(video?: VideoDetail) {
   const client = useQueryClient();
   const [startedId, setStartedId] = useState<string | null>(null);
   const jobs = useJobs();
   const running = jobs.data?.items.find(
-    (job) =>
-      isActive(job) &&
-      ((job.type === kind && job.input.transcript_id === transcriptId) ||
-        (job.type === "video" && job.video_id === videoId &&
-          (kind === "summary" ? job.input.summarize && !job.summary_id : job.input.quiz && !job.quiz_id))),
-  );
+    (job) => isActive(job) && job.type === "translation" && job.input.video_id === video?.youtube_video_id);
   const job = useJob(startedId ?? running?.job_id);
   const start = useMutation({
-    mutationFn: () =>
-      api.post<JobAccepted>(kind === "summary" ? "/summaries" : "/quizzes", { transcript_id: transcriptId }),
+    mutationFn: () => api.post<JobAccepted>("/translations", { url: video!.url }),
     onSuccess: (accepted) => {
       setStartedId(accepted.job_id);
       client.invalidateQueries({ queryKey: ["jobs"] });
@@ -93,6 +134,32 @@ export function useGenerate(kind: "summary" | "quiz", videoId: string, transcrip
     error: start.error?.message ?? (job.data?.status === "failed" ? job.data.error?.message : undefined),
   };
 }
+
+/** One study guide per transcript, newest first. */
+export const useStudyGuides = (videoId: string) =>
+  useQuery({
+    queryKey: ["study-guides", videoId],
+    queryFn: () => api.get<StudyGuide[]>(`/library/videos/${videoId}/study-guides`),
+  });
+
+export function useReviewCard(videoId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, rating }: { id: string; rating: Rating }) =>
+      api.post<Flashcard>(`/library/flashcards/${id}/reviews`, { rating }),
+    onSuccess: (card) => {
+      client.setQueryData<StudyGuide[]>(["study-guides", videoId], (guides) =>
+        guides?.map((g) => ({ ...g, flashcards: g.flashcards.map((c) => (c.id === card.id ? card : c)) })));
+      client.invalidateQueries({ queryKey: ["progress"] });
+    },
+  });
+}
+
+export const useProgress = () =>
+  useQuery({
+    queryKey: ["progress"],
+    queryFn: () => api.get<Progress>(`/library/progress?utc_offset_minutes=${-new Date().getTimezoneOffset()}`),
+  });
 
 export const useSaved = () =>
   useQuery({ queryKey: ["saved"], queryFn: () => api.all<SavedVideo>("/library/saved-videos") });
@@ -119,7 +186,7 @@ export function useDeleteVideo() {
     mutationFn: (id: string) => api.delete(`/library/videos/${id}`),
     onSuccess: () => {
       toast.success("Video deleted");
-      for (const key of ["videos", "saved", "summaries", "quizzes", "jobs", "chat-sessions"]) {
+      for (const key of ["videos", "saved", "summaries", "quizzes", "progress", "jobs", "chat-sessions"]) {
         client.invalidateQueries({ queryKey: [key] });
       }
     },

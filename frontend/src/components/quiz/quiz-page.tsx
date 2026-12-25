@@ -5,7 +5,7 @@ import { QuizPlayer } from "@/components/quiz/quiz-player";
 import { ErrorState, PageHeader } from "@/components/states";
 import { buttonVariants } from "@/components/ui/button";
 import { PanelSkeleton } from "@/components/workspace/generate";
-import { plural, quizTitle } from "@/lib/format";
+import { LEVELS, plural, quizTitle } from "@/lib/format";
 import { useQuiz, useVideos } from "@/lib/queries";
 
 export function QuizPage({ id }: { id: string }) {
@@ -15,7 +15,7 @@ export function QuizPage({ id }: { id: string }) {
   if (quiz.isError) return <ErrorState title="This quiz isn’t available" message={quiz.error.message} onRetry={() => quiz.refetch()} />;
   return (
     <div className="max-w-2xl">
-      <PageHeader title={quizTitle(quiz.data, videos.data)} description={plural(quiz.data.questions.length, "question")}>
+      <PageHeader title={quizTitle(quiz.data, videos.data)} description={`${quiz.data.difficulty ? `${LEVELS[quiz.data.difficulty]} · ` : ""}${plural(quiz.data.questions.length, "question")}`}>
         {quiz.data.video_id && <Link href={`/videos/${quiz.data.video_id}`} className={buttonVariants({ variant: "outline" })}>Open video</Link>}
       </PageHeader>
       <QuizPlayer key={id} quiz={quiz.data} />

@@ -33,8 +33,8 @@ export function fileName(title: string, suffix: string): string {
   return `${base || "video"}-${suffix}`;
 }
 
-export function download(name: string, content: string, type = "text/plain") {
-  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+export function download(name: string, content: string | Blob, type = "text/plain") {
+  const url = URL.createObjectURL(typeof content === "string" ? new Blob([content], { type: `${type};charset=utf-8` }) : content);
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
