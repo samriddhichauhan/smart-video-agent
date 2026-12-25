@@ -92,3 +92,44 @@ def test_expected_indexes_exist(db_url):
     finally:
         command.downgrade(cfg, "base")
         engine.dispose()
+
+
+def test_learning_migration_keeps_existing_data_and_checks(db_url):
+    """0003 rebuilds processing_jobs on SQLite: rows, links and CHECK constraints must survive."""
+    import sqlalchemy as sa
+    cfg = _config(db_url)
+    command.upgrade(cfg, "0002")
+    engine = build_engine(db_url)
+    ids = {n: f"{i:032x}" for i, n in enumerate(("user", "video", "summary", "job"), start=1)}
+    now = "2026-12-24 10:00:00+00:00"
+
+    def add_job(conn, job_id, kind, status="succeeded"):
+        conn.execute(sa.text(
+            "INSERT INTO processing_jobs (id, user_id, type, status, stage, input, summary_id, created_at) "
+            "VALUES (:id, :user, :kind, :status, 'x', '{}', :summary, :now)"),
+            {**ids, "id": job_id, "kind": kind, "status": status, "now": now})
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text("INSERT INTO users (id, email, password_hash, is_active, created_at, updated_at) "
+                                 "VALUES (:user, 'a@b.c', 'x', true, :now, :now)"), {**ids, "now": now})
+            conn.execute(sa.text("INSERT INTO summaries (id, user_id, content, created_at) "
+                                 "VALUES (:summary, :user, 'kept', :now)"), {**ids, "now": now})
+            add_job(conn, ids["job"], "summary")
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert conn.execute(sa.text("SELECT content, target_words FROM summaries")).all() == [("kept", None)]
+            linked = conn.execute(sa.text("SELECT summary_id FROM processing_jobs")).scalar_one()
+            assert str(linked).replace("-", "") == ids["summary"]
+            add_job(conn, f"{10:032x}", "study_guide")
+        for kind, status in (("nonsense", "queued"), ("summary", "nonsense")):
+            with pytest.raises(sa.exc.IntegrityError), engine.begin() as conn:
+                add_job(conn, f"{11:032x}", kind, status)
+        command.downgrade(cfg, "0002")
+        with engine.begin() as conn:
+            assert conn.execute(sa.text("SELECT type, stage FROM processing_jobs")).all() == [("summary", "x")]
+        with pytest.raises(sa.exc.IntegrityError), engine.begin() as conn:
+            add_job(conn, f"{12:032x}", "study_guide")
+    finally:
+        command.downgrade(cfg, "base")
+        engine.dispose()

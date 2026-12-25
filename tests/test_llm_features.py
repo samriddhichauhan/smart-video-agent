@@ -96,3 +96,32 @@ def test_generate_mcqs_truncates_long_input(fake_llm, set_env):
 def test_generate_mcqs_rejects_empty(fake_llm):
     with pytest.raises(LLMError):
         mcq_generator.generate_mcqs("")
+
+
+def test_summary_length_reaches_the_final_prompt(fake_llm):
+    fake_llm.responses = ["chunk", "FINAL"]
+    assert summarizer.summarize_transcript("short transcript", target_words=120) == "FINAL"
+    assert "120 words" in str(fake_llm.prompts[1])
+
+
+def test_quiz_levels_use_different_prompts(fake_llm):
+    fake_llm.responses = ["ok"]
+    for level in ("easy", "medium", "hard"):
+        mcq_generator.generate_mcqs("text", level)
+    assert ["Easy:" in str(p) for p in fake_llm.prompts] == [True, False, False]
+    assert "Hard:" in str(fake_llm.prompts[2])
+    with pytest.raises(KeyError):
+        mcq_generator.generate_mcqs("text", "impossible")
+
+
+def test_rate_limit_is_explained():
+    class Limited(Exception):
+        response = type("R", (), {"status_code": 429})()
+    assert "request limit" in llm.llm_error(Limited(), "Failed.").user_message
+    assert llm.llm_error(RuntimeError(), "Failed.").user_message == "Failed."
+
+
+def test_quiz_working_is_removed(fake_llm):
+    question = "**Question 1:** Why?\n{}A) x\nB) y\nC) z\nD) w\n**Correct Answer: B**\nExplanation: The solution is y.\n\n"
+    fake_llm.responses = [question.format("**Solution:** It is y\nbecause of A.\n") * 2]
+    assert mcq_generator.generate_mcqs("text") == question.format("") * 2

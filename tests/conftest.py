@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessageChunk
 
 from core import config
 from core.chat_with_video import VideoChat
+from core.study_guide import StudyGuideContent
 from core.transcriber import Segment
 from core.transcript_index import TranscriptIndex
 
@@ -62,6 +63,7 @@ B) Hello
 C) Nothing
 D) Maybe
 Correct Answer: B
+Explanation: The speaker opens with hello.
 
 Question: How many words?
 A) One
@@ -117,6 +119,9 @@ class FakeServices:
         self.gate.set()             # open by default; close it to hold jobs in "running"
         self.fail_transcribe = None
         self.fail_summary = None
+        self.fail_guide = None
+        self.quiz_text = QUIZ_TEXT
+        self.quiz_levels = []
         self.ready = {"ffmpeg": True, "mistral_api_key": True}
 
     def transcribe_video(self, url, translate=False, report=lambda s: None):
@@ -135,15 +140,29 @@ class FakeServices:
             metadata={"title": "Test Video", "duration_seconds": 19, "channel": "Test Channel"},
         )
 
-    def summarize(self, text):
-        self.calls.append(("summarize", text))
+    def summarize(self, text, target_words=None):
+        self.calls.append(("summarize", text, target_words) if target_words else ("summarize", text))
+        assert self.gate.wait(5)
         if self.fail_summary:
             raise self.fail_summary
         return f"SUMMARY({len(text.split())} words)"
 
-    def generate_quiz(self, text):
+    def generate_quiz(self, text, difficulty="medium"):
         self.calls.append(("quiz", text))
-        return QUIZ_TEXT
+        self.quiz_levels.append(difficulty)
+        return self.quiz_text
+
+    def generate_study_guide(self, segments, text):
+        self.calls.append(("study_guide", text))
+        if self.fail_guide:
+            raise self.fail_guide
+        return StudyGuideContent(
+            chapters=[{"title": "Greeting", "start_seconds": s.start, "summary": f"About {s.text}."} for s in segments],
+            takeaways=["Say hello."], notes=[{"heading": "Greetings", "points": ["Hello comes first."]}],
+            definitions=[{"term": "World", "definition": "Everything."}],
+            formulas=[{"name": "Energy", "formula": "E = mc²", "explanation": ""}],
+            flashcards=[{"front": f"Question {i}?", "back": f"Answer {i}"} for i in (1, 2, 3)],
+        )
 
     def readiness_checks(self):
         return dict(self.ready)

@@ -17,13 +17,15 @@ PUBLIC = {
 @pytest.fixture
 def alice_data(alice):
     """Alice owns one of everything."""
-    job = wait_for(alice, alice.post("/api/v1/videos", json={"url": URL, "quiz": True}).json()["job_id"])
+    job = wait_for(alice, alice.post("/api/v1/videos", json={"url": URL, "quiz": True, "study_guide": True}).json()["job_id"])
     assert job["status"] == "succeeded"
     saved = alice.post("/api/v1/library/saved-videos", json={"video_id": job["video_id"], "note": "mine"}).json()
     session = alice.post("/api/v1/chat/sessions", json={"video_id": job["video_id"]}).json()
     message = alice.post(f"/api/v1/chat/sessions/{session['id']}/messages", json={"content": "private question"}).json()
     attempt = alice.post(f"/api/v1/library/quizzes/{job['quiz_id']}/attempts", json={"answers": [1, 2]}).json()
+    guide = alice.get(f"/api/v1/library/videos/{job['video_id']}/study-guides").json()[0]
     return {
+        "flashcard_id": guide["flashcards"][0]["id"],
         "job_id": job["job_id"], "video_id": job["video_id"], "transcript_id": job["transcript_id"],
         "summary_id": job["summary_id"], "quiz_id": job["quiz_id"], "saved_id": saved["id"],
         "session_id": session["id"], "message_id": message["id"], "attempt_id": attempt["id"],
@@ -36,6 +38,8 @@ READ_PATHS = [
     "/api/v1/library/videos/{video_id}",
     "/api/v1/library/videos/{video_id}/transcripts",
     "/api/v1/library/transcripts/{transcript_id}",
+    "/api/v1/library/videos/{video_id}/study-guides",
+    "/api/v1/library/videos/{video_id}/export?format=docx",
     "/api/v1/library/summaries/{summary_id}",
     "/api/v1/library/quizzes/{quiz_id}",
     "/api/v1/library/quizzes/{quiz_id}/attempts",
@@ -81,6 +85,8 @@ def test_bob_cannot_write_into_alices_resources(alice, bob, alice_data):
         ("/api/v1/quizzes", {"transcript_id": d["transcript_id"]}),
         ("/api/v1/summaries", {"source_job_id": d["job_id"]}),
         ("/api/v1/quizzes", {"source_job_id": d["job_id"]}),
+        ("/api/v1/study-guides", {"transcript_id": d["transcript_id"]}),
+        (f"/api/v1/library/flashcards/{d['flashcard_id']}/reviews", {"rating": "easy"}),
     ]
     for path, body in cases:
         r = bob.post(path, json=body)
@@ -100,6 +106,25 @@ def test_bob_cannot_write_into_alices_resources(alice, bob, alice_data):
 def test_lists_only_show_own_data(alice, bob, alice_data, path):
     assert alice.get(path).json()["total"] >= 1
     assert bob.get(path).json() == {"items": [], "total": 0, "limit": 20, "offset": 0}
+
+
+def test_export_cannot_pull_in_another_users_results(alice, bob, alice_data):
+    job = wait_for(bob, bob.post("/api/v1/videos", json={"url": URL, "quiz": True}).json()["job_id"])
+    path = f"/api/v1/library/videos/{job['video_id']}/export?format=docx"
+    assert bob.get(path).status_code == 200
+    for name in ("summary_id", "quiz_id", "transcript_id"):
+        assert bob.get(f"{path}&{name}={alice_data[name]}").status_code == 404
+
+
+def test_progress_and_cached_results_are_per_user(alice, bob, alice_data, services):
+    alice.post(f"/api/v1/library/flashcards/{alice_data['flashcard_id']}/reviews", json={"rating": "good"})
+    mine = bob.get("/api/v1/library/progress").json()
+    assert (mine["cards_total"], mine["quiz_attempts"], mine["streak_days"], mine["videos"]) == (0, 0, 0, [])
+    # Alice translating the video doesn't give Bob a shortcut to her transcript.
+    wait_for(alice, alice.post("/api/v1/translations", json={"url": URL}).json()["job_id"])
+    theirs = wait_for(bob, bob.post("/api/v1/translations", json={"url": URL}).json()["job_id"])
+    assert "cached" not in theirs["input"]
+    assert alice.get("/api/v1/library/progress").json()["cards_total"] == 3
 
 
 def test_same_youtube_video_is_separate_per_user(alice, bob, alice_data):
@@ -141,7 +166,7 @@ def test_every_private_route_requires_authentication(client):
         if (method, path) in PUBLIC:
             continue
         concrete = path
-        for param in ("job_id", "video_id", "transcript_id", "summary_id", "quiz_id", "saved_id", "session_id"):
+        for param in ("job_id", "video_id", "transcript_id", "summary_id", "quiz_id", "saved_id", "session_id", "flashcard_id"):
             concrete = concrete.replace("{" + param + "}", str(uuid.uuid4()))
         r = client.request(method, concrete, json={})
         assert r.status_code == 401, f"{method} {path} returned {r.status_code} without a token"

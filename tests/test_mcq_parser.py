@@ -48,3 +48,29 @@ def test_incomplete_questions_skipped():
 
 def test_empty_input():
     assert parse_mcq_text("") == [] and parse_mcq_text(None) == []
+
+
+def test_explanations():
+    text = """Question 1: First?
+A) a
+B) b
+C) c
+D) d
+**Correct Answer:** B
+**Explanation:** Because of this.
+A) is wrong, though.
+---
+Question 2: Second?
+A) a
+B) b
+C) c
+D) d
+Correct Answer: C
+
+Question 3: No options, so skipped
+Correct Answer: A
+Explanation: must not attach to question 2
+"""
+    first, second = parse_mcq_text(text)
+    assert first.explanation == "Because of this. A) is wrong, though."
+    assert second.explanation is None
