@@ -27,9 +27,9 @@ The browser never calls FastAPI or sees a token.
 | Path | What's there |
 |---|---|
 | `src/app` | Routes |
-| `src/components/workspace` | Player, transcript, summary, chat, export |
+| `src/components/workspace` | Player, transcript, summary, study notes, flashcards, chat, export |
 | `src/components/quiz` | Quiz player, page and list |
-| `src/components/app` | App shell, dashboard, library, submission, settings |
+| `src/components/app` | App shell, dashboard, progress, library, submission, settings |
 | `src/components/ui` | shadcn/ui |
 | `src/lib` | API client, queries, types, formatting, export |
 

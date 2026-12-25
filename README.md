@@ -1,6 +1,6 @@
 # 🎥 AI Video Assistant
 
-Turn a YouTube video into a **searchable transcript**, an **AI summary** and a **multiple-choice quiz**.
+Turn a YouTube video into a **searchable transcript**, **AI summaries**, **study notes**, **flashcards** and **quizzes**, and track what you’ve learned.
 Hindi (and other non-English) videos can be translated to English.
 
 Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp and FFmpeg.
@@ -17,7 +17,12 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
 | Timestamped transcripts `[MM:SS]` | `core/timestamp_transcriber.py` |
 | Hindi → English translation | `translator.py` (CLI) |
 | Map-reduce summarization (Mistral) | `core/summarizer.py` |
-| MCQ quiz generation (Mistral) | `core/mcq_generator.py` |
+| Summaries of a chosen length | `core/summarizer.py` |
+| Easy, medium and hard quizzes with explanations (Mistral) | `core/mcq_generator.py`, `core/mcq_parser.py` |
+| Chapter summaries, notes, takeaways, definitions, formulas, flashcards | `core/study_guide.py` |
+| Flashcard revision (spaced repetition) | `core/revision.py` |
+| Learning progress: streak, activity, scores | `api/progress.py` |
+| PDF and Word study packs, including Hindi | `core/exporter.py`, `api/study_pack.py` |
 | Web UI with search, tabs and downloads | `app.py` |
 | REST API with background jobs + OpenAPI docs | `api/` |
 | Multi-user accounts (JWT access + refresh tokens) | `api/auth_service.py`, `api/security.py` |
@@ -69,6 +74,7 @@ Built with Python, Streamlit, OpenAI Whisper, Mistral AI (via LangChain), yt-dlp
           │          ├─ summaries
           │          ├─ quizzes ─┬─ quiz_questions
           │          │           └─ quiz_attempts
+          │          ├─ study_guides ── flashcards ── flashcard_reviews
           │          ├─ chat_sessions ── chat_messages
           │          └─ saved_videos
           └─ processing_jobs (→ video, transcript, summary, quiz they produced)
@@ -185,17 +191,22 @@ user's resource returns `404`, exactly like one that doesn't exist.
 | POST | `/api/v1/auth/logout` | Revoke current access token (+ refresh token if sent) |
 | POST | `/api/v1/auth/logout-all` | Revoke every session |
 | GET | `/api/v1/auth/me` | Current user |
-| POST | `/api/v1/videos` | Full pipeline: transcript (+ translate) + summary + quiz |
+| POST | `/api/v1/videos` | Full pipeline: transcript (+ translate) + summary + quiz + study guide |
 | POST | `/api/v1/transcriptions` | Transcribe a video |
-| POST | `/api/v1/translations` | Translate speech to English |
-| POST | `/api/v1/summaries` | Summarize `transcript` text, a `transcript_id` or a `source_job_id` |
-| POST | `/api/v1/quizzes` | Quiz from `transcript` text, a `transcript_id` or a `source_job_id` |
+| POST | `/api/v1/translations` | Translate speech (e.g. Hindi) to English |
+| POST | `/api/v1/summaries` | Summarize `transcript` text, a `transcript_id` or a `source_job_id`; optional `target_words` (50-2000) |
+| POST | `/api/v1/quizzes` | Quiz from the same inputs; `difficulty`: `easy`, `medium` (default) or `hard` |
+| POST | `/api/v1/study-guides` | Chapters, notes and flashcards from a `transcript_id` |
 | GET | `/api/v1/jobs` · `/jobs/{id}` · `/jobs/{id}/result` | Your jobs, status, result |
 | GET/DELETE | `/api/v1/library/videos[/{id}]` | Your videos (delete cascades) |
 | GET | `/api/v1/library/videos/{id}/transcripts` · `/library/transcripts/{id}` | Transcripts with timestamped segments |
 | GET | `/api/v1/library/summaries[/{id}]` | Your summaries |
 | GET | `/api/v1/library/quizzes[/{id}]` | Your quizzes (answers hidden) |
 | POST/GET | `/api/v1/library/quizzes/{id}/attempts` | Submit answers, see scores |
+| GET | `/api/v1/library/videos/{id}/study-guides` | Study guides with their flashcards |
+| POST | `/api/v1/library/flashcards/{id}/reviews` | Rate a card `again`, `good` or `easy` |
+| GET | `/api/v1/library/progress` | Streak, activity, scores, cards to review |
+| GET | `/api/v1/library/videos/{id}/export?format=pdf` | Study pack as `pdf` or `docx` |
 | GET/POST/DELETE | `/api/v1/library/saved-videos[/{id}]` | Bookmarked videos |
 | POST/GET/DELETE | `/api/v1/chat/sessions[/{id}]` | Chat sessions per video |
 | GET/POST | `/api/v1/chat/sessions/{id}/messages` | Chat history; add a note |
@@ -222,6 +233,22 @@ python translator.py "https://youtu.be/<id>"   # Hindi → English → translate
 python -m core.summarizer                      # summarize transcript_test.txt → summary.txt
 python test.py                                 # manual end-to-end smoke test (network)
 ```
+
+---
+
+## Learning tools
+- **One AI call per study guide.** Chapters, notes, takeaways, definitions, formulas and flashcards come from a single
+  Mistral call. Its reply is checked: unusable items are dropped, and chapter times are moved to a real moment in the
+  transcript. If the reply is incomplete, it's tried once more.
+- **Caching.** Summaries, quizzes, study guides and translations are stored per transcript and options. Asking for the
+  same thing again returns the stored one without an AI call; `"refresh": true` creates a new version. Identical
+  requests made at the same time share one job. Exports are cached by their content.
+- **Flashcards** come back after 1, 3, 7, 14 and 30 days as you keep remembering them, and after 10 minutes when you
+  forget one. A card counts as mastered from the 14-day step. Writing a new study guide replaces its cards.
+- **Quiz answers can be wrong.** They're written by the AI and not checked, and small models slip most on hard,
+  calculation-heavy questions.
+- **PDF export** covers Latin, Greek, Cyrillic, maths symbols and Hindi. For other scripts, export to Word.
+  Fonts are in `core/fonts` with their licenses.
 
 ---
 
@@ -277,4 +304,3 @@ to an **empty, throwaway** database: tables are dropped between tests.
 ## Roadmap
 - External job queue (Redis, Celery) for multi-process API deployments
 - Rate limiting and account lockout on login
-- PDF export
