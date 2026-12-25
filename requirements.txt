@@ -56,8 +56,11 @@ accelerate
 # ---------- Text Processing ----------
 tiktoken
 
-# ---------- Export PDF/TXT ----------
-reportlab
+# ---------- Export PDF/Word ----------
+reportlab>=4.4
+uharfbuzz        # joins Hindi letters correctly in PDFs
+python-docx
+markdown-it-py
 fpdf
 
 # ---------- Data Processing ----------
